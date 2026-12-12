@@ -1,0 +1,154 @@
+#!/usr/bin/env node
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import express from "express";
+import { z } from "zod";
+import {
+  aspectCrop,
+  captionFormat,
+  carouselSplit,
+  hookScore,
+  reelTimingPlan,
+  safeZoneCheck,
+  subtitleBreak,
+} from "./tools.js";
+
+function buildServer(): McpServer {
+  const server = new McpServer({ name: "creator-toolkit", version: "1.0.0" });
+  const text = (v: unknown) => ({
+    content: [{ type: "text" as const, text: JSON.stringify(v, null, 2) }],
+  });
+
+  server.registerTool(
+    "reel_timing_plan",
+    {
+      description:
+        "Split a short-form video (Reel/Short/TikTok) into a scene-by-scene timing plan with start/end seconds and roles (hook, body, ending). Pace: fast = short hook scene, calm = long opening take, even = equal scenes.",
+      inputSchema: {
+        totalSeconds: z.number().positive().describe("Total video length in seconds"),
+        sceneCount: z.number().int().min(1).max(60).describe("Number of scenes"),
+        pace: z.enum(["fast", "even", "calm"]).default("even"),
+      },
+    },
+    async ({ totalSeconds, sceneCount, pace }) => text(reelTimingPlan(totalSeconds, sceneCount, pace)),
+  );
+
+  server.registerTool(
+    "subtitle_break",
+    {
+      description:
+        "Break subtitle text into balanced lines for vertical video (default max 16 chars/line, 2 lines), and say whether it fits or must be split into two cues.",
+      inputSchema: {
+        text: z.string().describe("Subtitle text (Korean or English)"),
+        maxCharsPerLine: z.number().int().min(6).max(60).default(16),
+        maxLines: z.number().int().min(1).max(4).default(2),
+      },
+    },
+    async ({ text: t, maxCharsPerLine, maxLines }) => text(subtitleBreak(t, maxCharsPerLine, maxLines)),
+  );
+
+  server.registerTool(
+    "safe_zone_check",
+    {
+      description:
+        "Check whether on-screen text/graphics at a given vertical position survive platform UI and profile-grid cropping. Platforms: instagram-reel, youtube-shorts, tiktok. Positions are percent of frame height from the top.",
+      inputSchema: {
+        platform: z.string(),
+        topPercent: z.number().min(0).max(100).describe("Element top edge, % from frame top"),
+        heightPercent: z.number().min(0).max(100).describe("Element height, % of frame height"),
+      },
+    },
+    async ({ platform, topPercent, heightPercent }) =>
+      text(safeZoneCheck(platform, topPercent, heightPercent)),
+  );
+
+  server.registerTool(
+    "carousel_split",
+    {
+      description:
+        "Split long text into Instagram carousel slides by sentence, with per-slide character counts and over-limit flags.",
+      inputSchema: {
+        text: z.string(),
+        slideCount: z.number().int().min(1).max(20),
+        maxCharsPerSlide: z.number().int().min(40).max(2000).default(220),
+      },
+    },
+    async ({ text: t, slideCount, maxCharsPerSlide }) =>
+      text(carouselSplit(t, slideCount, maxCharsPerSlide)),
+  );
+
+  server.registerTool(
+    "caption_format",
+    {
+      description:
+        "Assemble a caption (hook + body + hashtags) and validate it against platform limits. Platforms: instagram, threads, tiktok, youtube-shorts.",
+      inputSchema: {
+        platform: z.string(),
+        hook: z.string().describe("First line"),
+        body: z.string().default(""),
+        hashtags: z.array(z.string()).default([]),
+      },
+    },
+    async ({ platform, hook, body, hashtags }) => text(captionFormat(platform, hook, body, hashtags)),
+  );
+
+  server.registerTool(
+    "aspect_crop",
+    {
+      description:
+        "Compute the largest centered crop box to convert a source frame to a target aspect ratio such as 9:16, 4:5 or 1:1, plus the recommended export size.",
+      inputSchema: {
+        sourceWidth: z.number().int().positive(),
+        sourceHeight: z.number().int().positive(),
+        targetRatio: z.string().describe('e.g. "9:16"'),
+      },
+    },
+    async ({ sourceWidth, sourceHeight, targetRatio }) =>
+      text(aspectCrop(sourceWidth, sourceHeight, targetRatio)),
+  );
+
+  server.registerTool(
+    "hook_score",
+    {
+      description:
+        "Score a short-form hook line (0-100) against a rule checklist: length, specificity, open loop, direct address, no vague hype, one idea. Returns concrete fixes. Not a virality prediction.",
+      inputSchema: { text: z.string() },
+    },
+    async ({ text: t }) => text(hookScore(t)),
+  );
+
+  return server;
+}
+
+async function main(): Promise<void> {
+  const port = process.env.PORT ? Number(process.env.PORT) : undefined;
+  if (port || process.argv.includes("--http")) {
+    const app = express();
+    app.use(express.json());
+    app.get("/health", (_req, res) => res.json({ ok: true }));
+    app.post("/mcp", async (req, res) => {
+      const server = buildServer();
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+      });
+      res.on("close", () => {
+        transport.close();
+        server.close();
+      });
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    });
+    app.listen(port ?? 8080, () => {
+      console.error(`creator-toolkit MCP listening on ${port ?? 8080}`);
+    });
+  } else {
+    const server = buildServer();
+    await server.connect(new StdioServerTransport());
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
