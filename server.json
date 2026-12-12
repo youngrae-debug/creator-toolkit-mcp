@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.youngrae-debug/creator-toolkit",
+  "title": "Creator Toolkit",
+  "description": "Pre-publish QA gate for short-form creators: reel timing, subtitles, safe zones, captions, hooks.",
+  "version": "1.0.0",
+  "repository": {
+    "url": "https://github.com/youngrae-debug/creator-toolkit-mcp",
+    "source": "github"
+  },
+  "websiteUrl": "https://mcpize.com/mcp/creator-toolkit",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://creator-toolkit.mcpize.run/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer API key from MCPize (free plan available at mcpize.com/mcp/creator-toolkit)",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}
