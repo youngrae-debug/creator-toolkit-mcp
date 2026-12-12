@@ -58,3 +58,63 @@ test("hookScore rewards specific open loop", () => {
   const bad = hookScore("Amazing best ever incredible video, you will love it, watch now, subscribe");
   assert.ok(good.score > bad.score);
 });
+
+import { captionQcCheck, mediaQcCheck, prePublishQc } from "../dist/tools.js";
+
+test("mediaQcCheck passes a clean 1080x1920 render", () => {
+  const r = mediaQcCheck({
+    platform: "instagram-reel", width: 1080, height: 1920, fps: 30,
+    durationSec: 27, videoCodec: "h264", loudnessLufs: -14.2,
+    truePeakDbtp: -1.5, leadingSilenceSec: 0.1,
+  });
+  assert.equal(r.verdict, "pass");
+  assert.equal(r.score, 100);
+});
+
+test("mediaQcCheck fails wrong aspect, quiet audio, dead air with ffmpeg fixes", () => {
+  const r = mediaQcCheck({
+    platform: "youtube-shorts", width: 1920, height: 1080, fps: 24,
+    durationSec: 200, loudnessLufs: -24, truePeakDbtp: 0.5, leadingSilenceSec: 2,
+  });
+  assert.equal(r.verdict, "fail");
+  assert.ok(r.ffmpegFixCommands.some((c) => c.includes("loudnorm")));
+  assert.ok(r.ffmpegFixCommands.some((c) => c.includes("crop")));
+});
+
+test("captionQcCheck flags flash cue, fast CPS and overlap (Korean)", () => {
+  const srt = [
+    "1", "00:00:00,000 --> 00:00:00,300", "너무 빨리 지나가는 자막입니다", "",
+    "2", "00:00:00,200 --> 00:00:02,000", "겹치는 자막", "",
+    "3", "00:00:02,500 --> 00:00:04,500", "정상 자막", "",
+  ].join("\n");
+  const r = captionQcCheck(srt, "ko");
+  assert.equal(r.cueCount, 3);
+  assert.equal(r.verdict, "fail");
+  const kinds = r.issues.map((i) => i.kind);
+  assert.ok(kinds.includes("flash-cue"));
+  assert.ok(kinds.includes("overlap"));
+});
+
+test("captionQcCheck passes readable English captions", () => {
+  const srt = "1\n00:00:00,000 --> 00:00:02,000\nWe stayed a little longer\n\n2\n00:00:02,200 --> 00:00:04,200\nin the evening light\n";
+  const r = captionQcCheck(srt, "en");
+  assert.equal(r.verdict, "pass");
+});
+
+test("prePublishQc combines media, captions and safe zone", () => {
+  const good = prePublishQc({
+    platform: "instagram-reel", width: 1080, height: 1920, fps: 30,
+    durationSec: 27, loudnessLufs: -14, truePeakDbtp: -1.5,
+    captionText: "1\n00:00:00,000 --> 00:00:02,000\n우리가 머문 순간\n",
+    captionLanguage: "ko", subtitleTopPercent: 45,
+  });
+  assert.equal(good.verdict, "pass");
+  assert.equal(good.blockers.length, 0);
+
+  const bad = prePublishQc({
+    platform: "instagram-reel", width: 1080, height: 1920, fps: 30,
+    durationSec: 27, subtitleTopPercent: 88,
+  });
+  assert.equal(bad.verdict, "fail");
+  assert.ok(bad.blockers.some((b) => b.includes("safe-zone")));
+});

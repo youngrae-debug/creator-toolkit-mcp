@@ -1,10 +1,10 @@
 # Creator Toolkit MCP
 
-**The pre-publish QA gate for AI-agent short-form pipelines.** Seven deterministic tools that check a Reel, Short, or TikTok before it ships — scene timing, subtitle fit, platform safe zones, caption limits, crop math, hook quality. Same input, same verdict, every run. No guessing, no hallucinated platform rules.
+**The pre-publish QA gate for AI-agent short-form pipelines.** Ten deterministic tools that check a Reel, Short, or TikTok before it ships — scene timing, subtitle fit, platform safe zones, caption limits, crop math, hook quality, measured media QC, caption-file QC, and a one-call pre-publish gate. Same input, same verdict, every run. No guessing, no hallucinated platform rules.
 
 Built for operators running creator accounts with AI agents (Claude, Cursor, ChatGPT), where a caption hidden under the Instagram UI or a subtitle line that overflows the frame costs a repost.
 
-**Use it hosted (free tier):** https://mcpize.com/mcp/creator-toolkit — Free 100 calls/mo, Pro unlimited. Get an API key there and point your MCP client at `https://creator-toolkit.mcpize.run/mcp`.
+**Use it hosted (free tier):** https://mcpize.com/mcp/creator-toolkit — Free 100 calls/mo, Pro $5/mo. Get an API key there and point your MCP client at `https://creator-toolkit.mcpize.run/mcp`.
 
 ## Tools
 
@@ -17,6 +17,9 @@ Built for operators running creator accounts with AI agents (Claude, Cursor, Cha
 | `caption_format` | Assemble + validate captions and hashtags per platform |
 | `aspect_crop` | Centered crop box math for 9:16, 4:5, 1:1 conversions |
 | `hook_score` | Rule-based hook checklist score with concrete fixes |
+| `media_qc_check` | QC a rendered file from ffprobe/loudnorm values: aspect, resolution, fps, duration, codec, -14 LUFS loudness, true peak, leading dead air + FFmpeg repair commands |
+| `caption_qc_check` | QC an SRT/VTT file: reading speed (CPS, Korean-aware), flash cues, overlaps, line length |
+| `pre_publish_qc` | One-call gate combining media QC + caption QC + subtitle safe-zone; blockers first, ship only on pass |
 
 ## Example
 
@@ -44,7 +47,7 @@ No external API keys, no network calls in tool logic, no data stored.
 ## Test
 
 ```bash
-npm test   # 7 tests
+npm test   # 12 tests
 ```
 
 Tags: instagram, reels, youtube-shorts, tiktok, subtitles, carousel, captions, hook, safe-zone, creator-tools, mcp-server

@@ -264,3 +264,304 @@ export function hookScore(text: string): {
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
+
+// ---------- Pre-publish QC: measured media + caption checks ----------
+
+export interface QcCheck {
+  rule: string;
+  status: "pass" | "warn" | "fail";
+  detail: string;
+  fix?: string;
+}
+
+export interface MediaQcInput {
+  platform: string; // instagram-reel | youtube-shorts | tiktok
+  width: number;
+  height: number;
+  fps: number;
+  durationSec: number;
+  videoCodec?: string;
+  loudnessLufs?: number;
+  truePeakDbtp?: number;
+  leadingSilenceSec?: number;
+}
+
+const DURATION_LIMITS: Record<string, number> = {
+  "instagram-reel": 180,
+  "youtube-shorts": 180,
+  tiktok: 600,
+};
+
+function scoreChecks(checks: QcCheck[]): number {
+  let score = 100;
+  for (const c of checks) {
+    if (c.status === "fail") score -= 20;
+    else if (c.status === "warn") score -= 7;
+  }
+  return Math.max(0, score);
+}
+
+function verdictOf(checks: QcCheck[]): "pass" | "review" | "fail" {
+  if (checks.some((c) => c.status === "fail")) return "fail";
+  if (checks.some((c) => c.status === "warn")) return "review";
+  return "pass";
+}
+
+/**
+ * QC a rendered short-form file from measured values (ffprobe / loudnorm output).
+ * Deterministic thresholds; returns concrete fixes and FFmpeg repair commands.
+ */
+export function mediaQcCheck(input: MediaQcInput): {
+  platform: string;
+  score: number;
+  verdict: string;
+  checks: QcCheck[];
+  ffmpegFixCommands: string[];
+} {
+  const limit = DURATION_LIMITS[input.platform];
+  if (!limit) {
+    throw new Error(
+      `Unknown platform "${input.platform}". Use one of: ${Object.keys(DURATION_LIMITS).join(", ")}`,
+    );
+  }
+  const checks: QcCheck[] = [];
+  const cmds: string[] = [];
+
+  const ratio = input.width / input.height;
+  const target = 9 / 16;
+  checks.push({
+    rule: "9:16 vertical aspect",
+    status: Math.abs(ratio - target) / target <= 0.01 ? "pass" : "fail",
+    detail: `${input.width}x${input.height} (ratio ${ratio.toFixed(3)}, target 0.562)`,
+    fix: "Crop/pad to 1080x1920 before export; letterboxed uploads get cropped by the feed.",
+  });
+  if (Math.abs(ratio - target) / target > 0.01) {
+    cmds.push("ffmpeg -i input.mp4 -vf \"crop=ih*9/16:ih,scale=1080:1920\" -c:a copy output.mp4");
+  }
+
+  checks.push({
+    rule: "Resolution at least 720x1280 (1080x1920 preferred)",
+    status: input.width >= 1080 && input.height >= 1920 ? "pass" : input.width >= 720 && input.height >= 1280 ? "warn" : "fail",
+    detail: `${input.width}x${input.height}`,
+    fix: "Export 1080x1920 and enable highest-quality upload in the app; lower resolutions are re-compressed harder.",
+  });
+
+  checks.push({
+    rule: "Frame rate 30fps or higher",
+    status: input.fps >= 30 ? "pass" : input.fps >= 24 ? "warn" : "fail",
+    detail: `${input.fps}fps`,
+    fix: "Export at 30fps minimum for smooth motion on Reels/Shorts/TikTok.",
+  });
+
+  checks.push({
+    rule: `Duration within ${input.platform} limit (${limit}s)`,
+    status: input.durationSec <= limit ? "pass" : "fail",
+    detail: `${input.durationSec}s`,
+    fix: `Trim to ${limit}s or split into parts.`,
+  });
+
+  if (input.videoCodec) {
+    const codec = input.videoCodec.toLowerCase();
+    checks.push({
+      rule: "Video codec H.264 / HEVC / AV1",
+      status: ["h264", "hevc", "h265", "av1"].includes(codec) ? "pass" : "warn",
+      detail: input.videoCodec,
+      fix: "Re-encode to H.264 (yuv420p) for the most predictable platform handling.",
+    });
+    if (!["h264", "hevc", "h265", "av1"].includes(codec)) {
+      cmds.push("ffmpeg -i input.mp4 -c:v libx264 -pix_fmt yuv420p -profile:v high -c:a aac output.mp4");
+    }
+  }
+
+  if (input.loudnessLufs !== undefined) {
+    const dev = Math.abs(input.loudnessLufs - -14);
+    checks.push({
+      rule: "Integrated loudness near -14 LUFS",
+      status: dev <= 2 ? "pass" : dev <= 4 ? "warn" : "fail",
+      detail: `${input.loudnessLufs} LUFS (target -14)`,
+      fix: "Normalize loudness; platforms turn loud audio down but do not turn quiet audio up.",
+    });
+    if (dev > 2) {
+      cmds.push("ffmpeg -i input.mp4 -af loudnorm=I=-14:TP=-1.5:LRA=11 -c:v copy output.mp4");
+    }
+  }
+
+  if (input.truePeakDbtp !== undefined) {
+    checks.push({
+      rule: "True peak at or below -1 dBTP",
+      status: input.truePeakDbtp <= -1 ? "pass" : input.truePeakDbtp <= 0 ? "warn" : "fail",
+      detail: `${input.truePeakDbtp} dBTP`,
+      fix: "Apply a limiter at -1.5 dBTP to avoid clipping after platform re-encode.",
+    });
+  }
+
+  if (input.leadingSilenceSec !== undefined) {
+    checks.push({
+      rule: "No dead air before the hook (<=0.3s leading silence)",
+      status: input.leadingSilenceSec <= 0.3 ? "pass" : input.leadingSilenceSec <= 1 ? "warn" : "fail",
+      detail: `${input.leadingSilenceSec}s of leading silence`,
+      fix: "Trim leading silence; the first second decides the swipe.",
+    });
+    if (input.leadingSilenceSec > 0.3) {
+      cmds.push("ffmpeg -i input.mp4 -af silenceremove=start_periods=1:start_threshold=-45dB -c:v copy output.mp4");
+    }
+  }
+
+  return {
+    platform: input.platform,
+    score: scoreChecks(checks),
+    verdict: verdictOf(checks),
+    checks,
+    ffmpegFixCommands: cmds,
+  };
+}
+
+interface Cue {
+  index: number;
+  startSec: number;
+  endSec: number;
+  lines: string[];
+}
+
+function parseTimestamp(ts: string): number {
+  const m = ts.trim().match(/(?:(\d+):)?(\d+):(\d+)[,.](\d+)/);
+  if (!m) return NaN;
+  return Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000;
+}
+
+export function parseCaptions(text: string): Cue[] {
+  const cues: Cue[] = [];
+  const blocks = text.replace(/\r\n/g, "\n").split(/\n\s*\n/);
+  for (const block of blocks) {
+    const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+    const tsLine = lines.findIndex((l) => l.includes("-->"));
+    if (tsLine === -1) continue;
+    const [start, end] = lines[tsLine].split("-->");
+    const startSec = parseTimestamp(start);
+    const endSec = parseTimestamp(end);
+    if (Number.isNaN(startSec) || Number.isNaN(endSec)) continue;
+    const body = lines
+      .slice(tsLine + 1)
+      .map((l) => l.replace(/<[^>]+>/g, "").trim())
+      .filter(Boolean);
+    cues.push({ index: cues.length + 1, startSec, endSec, lines: body });
+  }
+  return cues;
+}
+
+/**
+ * QC an SRT/VTT caption file: reading speed (CPS), flash cues, overlaps,
+ * line count/length. Korean defaults to a stricter CPS and line length.
+ */
+export function captionQcCheck(
+  captionText: string,
+  language: "ko" | "en" = "en",
+  maxCharsPerLine?: number,
+): {
+  cueCount: number;
+  score: number;
+  verdict: string;
+  maxCps: number;
+  avgCps: number;
+  issues: { cue: number; kind: string; status: string; detail: string; fix: string }[];
+} {
+  const cues = parseCaptions(captionText);
+  const maxCpsLimit = language === "ko" ? 17 : 20;
+  const lineLimit = maxCharsPerLine ?? (language === "ko" ? 16 : 32);
+  const issues: { cue: number; kind: string; status: string; detail: string; fix: string }[] = [];
+
+  if (cues.length === 0) {
+    return {
+      cueCount: 0,
+      score: 0,
+      verdict: "fail",
+      maxCps: 0,
+      avgCps: 0,
+      issues: [{ cue: 0, kind: "no-cues", status: "fail", detail: "No SRT/VTT cues could be parsed.", fix: "Check the file is valid SRT or VTT with --> timestamps." }],
+    };
+  }
+
+  let cpsSum = 0;
+  let maxCps = 0;
+  cues.forEach((cue, i) => {
+    const dur = cue.endSec - cue.startSec;
+    const chars = cue.lines.join(" ").length;
+    const cps = dur > 0 ? chars / dur : Infinity;
+    cpsSum += Math.min(cps, 99);
+    maxCps = Math.max(maxCps, Math.min(cps, 99));
+
+    if (dur < 0.5) {
+      issues.push({ cue: cue.index, kind: "flash-cue", status: "fail", detail: `Cue shows for ${dur.toFixed(2)}s; viewers cannot read it.`, fix: "Extend to at least 0.8s or merge with the next cue." });
+    }
+    if (cps > maxCpsLimit) {
+      issues.push({ cue: cue.index, kind: "reading-speed", status: "fail", detail: `${cps.toFixed(1)} chars/sec exceeds ${maxCpsLimit} CPS (${language}).`, fix: "Shorten the line or give the cue more time." });
+    } else if (cps > maxCpsLimit * 0.85) {
+      issues.push({ cue: cue.index, kind: "reading-speed", status: "warn", detail: `${cps.toFixed(1)} chars/sec is close to the ${maxCpsLimit} CPS limit.`, fix: "Trim a few characters for comfort." });
+    }
+    if (cue.lines.length > 2) {
+      issues.push({ cue: cue.index, kind: "too-many-lines", status: "warn", detail: `${cue.lines.length} lines in one cue.`, fix: "Keep at most 2 lines; split the cue." });
+    }
+    for (const line of cue.lines) {
+      if (line.length > lineLimit) {
+        issues.push({ cue: cue.index, kind: "line-too-long", status: "warn", detail: `Line is ${line.length} chars (limit ${lineLimit}): "${line.slice(0, 40)}..."`, fix: "Break the line or shorten it so it fits the vertical frame." });
+      }
+    }
+    const next = cues[i + 1];
+    if (next && next.startSec < cue.endSec) {
+      issues.push({ cue: cue.index, kind: "overlap", status: "fail", detail: `Cue ends at ${cue.endSec.toFixed(2)}s but next starts at ${next.startSec.toFixed(2)}s.`, fix: "End this cue before the next one starts." });
+    }
+  });
+
+  const checks: QcCheck[] = issues.map((i) => ({
+    rule: i.kind,
+    status: i.status as QcCheck["status"],
+    detail: i.detail,
+  }));
+  return {
+    cueCount: cues.length,
+    score: scoreChecks(checks),
+    verdict: verdictOf(checks),
+    maxCps: round2(maxCps),
+    avgCps: round2(cpsSum / cues.length),
+    issues,
+  };
+}
+
+/**
+ * One-call pre-publish gate: media QC + caption QC + subtitle safe-zone.
+ * Returns a single verdict with blockers first.
+ */
+export function prePublishQc(input: MediaQcInput & {
+  captionText?: string;
+  captionLanguage?: "ko" | "en";
+  subtitleTopPercent?: number;
+  subtitleHeightPercent?: number;
+}): {
+  score: number;
+  verdict: string;
+  blockers: string[];
+  media: ReturnType<typeof mediaQcCheck>;
+  captions: ReturnType<typeof captionQcCheck> | null;
+  safeZone: ReturnType<typeof safeZoneCheck> | null;
+} {
+  const media = mediaQcCheck(input);
+  const captions = input.captionText
+    ? captionQcCheck(input.captionText, input.captionLanguage ?? "en")
+    : null;
+  const safeZone =
+    input.subtitleTopPercent !== undefined
+      ? safeZoneCheck(input.platform, input.subtitleTopPercent, input.subtitleHeightPercent ?? 8)
+      : null;
+
+  const blockers: string[] = [];
+  for (const c of media.checks) if (c.status === "fail") blockers.push(`media: ${c.rule} — ${c.detail}`);
+  if (captions) for (const i of captions.issues) if (i.status === "fail") blockers.push(`caption cue ${i.cue}: ${i.detail}`);
+  if (safeZone && safeZone.verdict !== "safe") blockers.push(`safe-zone: subtitles ${safeZone.verdict}. ${safeZone.safeBand}`);
+
+  const parts = [media.score];
+  if (captions) parts.push(captions.score);
+  if (safeZone) parts.push(safeZone.verdict === "safe" ? 100 : safeZone.verdict === "partially covered" ? 60 : 20);
+  const score = Math.round(parts.reduce((a, b) => a + b, 0) / parts.length);
+  const verdict = blockers.length > 0 ? "fail" : score >= 90 ? "pass" : "review";
+  return { score, verdict, blockers, media, captions, safeZone };
+}

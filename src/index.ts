@@ -7,15 +7,18 @@ import { z } from "zod";
 import {
   aspectCrop,
   captionFormat,
+  captionQcCheck,
   carouselSplit,
   hookScore,
+  mediaQcCheck,
+  prePublishQc,
   reelTimingPlan,
   safeZoneCheck,
   subtitleBreak,
 } from "./tools.js";
 
 function buildServer(): McpServer {
-  const server = new McpServer({ name: "creator-toolkit", version: "1.0.0" });
+  const server = new McpServer({ name: "creator-toolkit", version: "1.1.0" });
   const text = (v: unknown) => ({
     content: [{ type: "text" as const, text: JSON.stringify(v, null, 2) }],
   });
@@ -116,6 +119,59 @@ function buildServer(): McpServer {
       inputSchema: { text: z.string() },
     },
     async ({ text: t }) => text(hookScore(t)),
+  );
+
+  const mediaShape = {
+    platform: z.enum(["instagram-reel", "youtube-shorts", "tiktok"]),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+    fps: z.number().positive(),
+    durationSec: z.number().positive(),
+    videoCodec: z.string().optional().describe('e.g. "h264" from ffprobe'),
+    loudnessLufs: z.number().optional().describe("Integrated loudness, target -14 LUFS"),
+    truePeakDbtp: z.number().optional().describe("True peak, should be <= -1 dBTP"),
+    leadingSilenceSec: z.number().min(0).optional().describe("Silence before first audio"),
+  };
+
+  server.registerTool(
+    "media_qc_check",
+    {
+      description:
+        "QC a rendered Reel/Short/TikTok file from measured values (ffprobe + loudnorm): 9:16 aspect, resolution, fps, duration limit, codec, loudness vs -14 LUFS, true peak, leading dead air. Returns score, pass/review/fail verdict, per-check fixes and ready-to-run FFmpeg repair commands.",
+      inputSchema: mediaShape,
+    },
+    async (input) => text(mediaQcCheck(input)),
+  );
+
+  server.registerTool(
+    "caption_qc_check",
+    {
+      description:
+        "QC an SRT/VTT caption file before publishing: reading speed (CPS, stricter for Korean), flash cues under 0.5s, overlaps, line count and line length for vertical video. Returns score, verdict and per-cue issues with fixes.",
+      inputSchema: {
+        captionText: z.string().describe("Full SRT or VTT file contents"),
+        language: z.enum(["ko", "en"]).default("en"),
+        maxCharsPerLine: z.number().int().min(6).max(60).optional(),
+      },
+    },
+    async ({ captionText, language, maxCharsPerLine }) =>
+      text(captionQcCheck(captionText, language, maxCharsPerLine)),
+  );
+
+  server.registerTool(
+    "pre_publish_qc",
+    {
+      description:
+        "One-call pre-publish gate for AI-agent pipelines: media QC + caption QC + subtitle safe-zone in a single verdict. Blockers are listed first; ship only on pass, review warnings, fix blockers. Same input, same verdict, every run.",
+      inputSchema: {
+        ...mediaShape,
+        captionText: z.string().optional().describe("Optional SRT/VTT contents"),
+        captionLanguage: z.enum(["ko", "en"]).default("en"),
+        subtitleTopPercent: z.number().min(0).max(100).optional().describe("Subtitle top edge, % from frame top"),
+        subtitleHeightPercent: z.number().min(0).max(100).default(8),
+      },
+    },
+    async (input) => text(prePublishQc(input)),
   );
 
   return server;

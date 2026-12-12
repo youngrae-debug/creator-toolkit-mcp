@@ -3,7 +3,7 @@
   "name": "io.github.youngrae-debug/creator-toolkit",
   "title": "Creator Toolkit",
   "description": "Pre-publish QA gate for short-form creators: reel timing, subtitles, safe zones, captions, hooks.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "repository": {
     "url": "https://github.com/youngrae-debug/creator-toolkit-mcp",
     "source": "github"
