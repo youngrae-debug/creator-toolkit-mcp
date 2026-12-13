@@ -1,6 +1,6 @@
 name: creator-toolkit
-version: 1.1.0
-description: Short-form creator tools for AI assistants - reel timing plans, subtitle line breaking, platform safe-zone checks, carousel splitting, caption formatting, crop math and hook scoring.
+version: 1.2.1
+description: Pre-publish QA gate MCP server for short-form creators: media QC, caption-file QC, one-call pre-publish verdict, reel timing, subtitle fit, safe zones, caption limits, crop math, hook scoring.
 runtime: typescript
 entry: src/index.ts
 build:

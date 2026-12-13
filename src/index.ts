@@ -46,7 +46,7 @@ function buildServer(): McpServer {
       inputSchema: {
         totalSeconds: z.number().positive().describe("Total video length in seconds"),
         sceneCount: z.number().int().min(1).max(60).describe("Number of scenes"),
-        pace: z.enum(["fast", "even", "calm"]).default("even"),
+        pace: z.enum(["fast", "even", "calm"]).default("even").describe("Scene pacing: fast hook, even split, or calm long opening"),
       },
     },
     async ({ totalSeconds, sceneCount, pace }) => text(reelTimingPlan(totalSeconds, sceneCount, pace)),
@@ -60,8 +60,8 @@ function buildServer(): McpServer {
       annotations: ann("Subtitle Line Break"),
       inputSchema: {
         text: z.string().describe("Subtitle text (Korean or English)"),
-        maxCharsPerLine: z.number().int().min(6).max(60).default(16),
-        maxLines: z.number().int().min(1).max(4).default(2),
+        maxCharsPerLine: z.number().int().min(6).max(60).default(16).describe("Max characters per subtitle line"),
+        maxLines: z.number().int().min(1).max(4).default(2).describe("Max subtitle lines per cue"),
       },
     },
     async ({ text: t, maxCharsPerLine, maxLines }) => text(subtitleBreak(t, maxCharsPerLine, maxLines)),
@@ -92,7 +92,7 @@ function buildServer(): McpServer {
       inputSchema: {
         text: z.string().describe("Full carousel text"),
         slideCount: z.number().int().min(1).max(20).describe("Number of slides"),
-        maxCharsPerSlide: z.number().int().min(40).max(2000).default(220),
+        maxCharsPerSlide: z.number().int().min(40).max(2000).default(220).describe("Max characters per carousel slide"),
       },
     },
     async ({ text: t, slideCount, maxCharsPerSlide }) =>
@@ -143,7 +143,7 @@ function buildServer(): McpServer {
   );
 
   const mediaShape = {
-    platform: z.enum(["instagram-reel", "youtube-shorts", "tiktok"]),
+    platform: z.enum(["instagram-reel", "youtube-shorts", "tiktok"]).describe("Target platform"),
     width: z.number().int().positive().describe("Video width in pixels"),
     height: z.number().int().positive().describe("Video height in pixels"),
     fps: z.number().positive().describe("Frames per second"),
@@ -173,8 +173,8 @@ function buildServer(): McpServer {
       annotations: ann("Caption QC Check"),
       inputSchema: {
         captionText: z.string().describe("Full SRT or VTT file contents"),
-        language: z.enum(["ko", "en"]).default("en"),
-        maxCharsPerLine: z.number().int().min(6).max(60).optional(),
+        language: z.enum(["ko", "en"]).default("en").describe("Caption language; ko uses stricter reading-speed limits"),
+        maxCharsPerLine: z.number().int().min(6).max(60).optional().describe("Max characters per caption line; defaults by language"),
       },
     },
     async ({ captionText, language, maxCharsPerLine }) =>
@@ -190,9 +190,9 @@ function buildServer(): McpServer {
       inputSchema: {
         ...mediaShape,
         captionText: z.string().optional().describe("Optional SRT/VTT contents"),
-        captionLanguage: z.enum(["ko", "en"]).default("en"),
+        captionLanguage: z.enum(["ko", "en"]).default("en").describe("Caption language; ko uses stricter reading-speed limits"),
         subtitleTopPercent: z.number().min(0).max(100).optional().describe("Subtitle top edge, % from frame top"),
-        subtitleHeightPercent: z.number().min(0).max(100).default(8),
+        subtitleHeightPercent: z.number().min(0).max(100).default(8).describe("Subtitle block height, % of frame height"),
       },
     },
     async (input) => text(prePublishQc(input)),
