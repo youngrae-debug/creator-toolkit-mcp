@@ -1,5 +1,7 @@
 # Creator Toolkit MCP
 
+[![Creator Toolkit MCP server](https://glama.ai/mcp/connectors/io.github.youngrae-debug/creator-toolkit/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.youngrae-debug/creator-toolkit)
+
 **The pre-publish QA gate for AI-agent short-form pipelines.** Ten deterministic tools that check a Reel, Short, or TikTok before it ships — scene timing, subtitle fit, platform safe zones, caption limits, crop math, hook quality, measured media QC, caption-file QC, and a one-call pre-publish gate. Same input, same verdict, every run. No guessing, no hallucinated platform rules.
 
 Built for operators running creator accounts with AI agents (Claude, Cursor, ChatGPT), where a caption hidden under the Instagram UI or a subtitle line that overflows the frame costs a repost.
