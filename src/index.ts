@@ -19,7 +19,7 @@ import {
 
 function buildServer(): McpServer {
   const server = new McpServer(
-    { name: "creator-toolkit", version: "1.2.0" },
+    { name: "creator-toolkit", version: "1.2.1" },
     {
       instructions:
         "Pre-publish QA gate for short-form video. Before posting a Reel/Short/TikTok, call pre_publish_qc with ffprobe/loudnorm measurements and caption text if available. Ship only on verdict=pass; fix blockers first, then re-check. Use media_qc_check or caption_qc_check for single-aspect checks, safe_zone_check for on-screen text placement, hook_score for the opening line. All tools are read-only and deterministic: same input, same verdict.",
@@ -41,7 +41,7 @@ function buildServer(): McpServer {
     "reel_timing_plan",
     {
       description:
-        "Split a short-form video (Reel/Short/TikTok) into a scene-by-scene timing plan with start/end seconds and roles (hook, body, ending). Pace: fast = short hook scene, calm = long opening take, even = equal scenes.",
+        "Purpose: split a short-form video into a scene-by-scene timing plan with start/end seconds and roles (hook, body, ending). Use when planning a Reel/Short/TikTok structure before editing. Pace fast = short hook scene, calm = long opening take, even = equal scenes. Read-only, deterministic, no network. For checking a finished file use media_qc_check instead.",
       annotations: ann("Reel Timing Plan"),
       inputSchema: {
         totalSeconds: z.number().positive().describe("Total video length in seconds"),
@@ -56,7 +56,7 @@ function buildServer(): McpServer {
     "subtitle_break",
     {
       description:
-        "Break subtitle text into balanced lines for vertical video (default max 16 chars/line, 2 lines), and say whether it fits or must be split into two cues.",
+        "Purpose: break subtitle text into balanced lines for vertical video (default max 16 chars/line, 2 lines) and report whether it fits or must split into two cues. Use when writing on-screen subtitles. Supports Korean and English. Read-only, deterministic, no network. For checking an existing SRT/VTT file use caption_qc_check instead.",
       annotations: ann("Subtitle Line Break"),
       inputSchema: {
         text: z.string().describe("Subtitle text (Korean or English)"),
@@ -71,7 +71,7 @@ function buildServer(): McpServer {
     "safe_zone_check",
     {
       description:
-        "Check whether on-screen text/graphics at a given vertical position survive platform UI and profile-grid cropping. Platforms: instagram-reel, youtube-shorts, tiktok. Positions are percent of frame height from the top.",
+        "Purpose: check whether on-screen text/graphics at a given vertical position survive platform UI and profile-grid cropping on instagram-reel, youtube-shorts, or tiktok. Use before placing titles or subtitles. Positions are percent of frame height from the top. Read-only, deterministic, no network. For the full pre-post gate use pre_publish_qc instead.",
       annotations: ann("Safe Zone Check"),
       inputSchema: {
         platform: z.enum(["instagram-reel", "youtube-shorts", "tiktok"]).describe("Target platform"),
@@ -87,7 +87,7 @@ function buildServer(): McpServer {
     "carousel_split",
     {
       description:
-        "Split long text into Instagram carousel slides by sentence, with per-slide character counts and over-limit flags.",
+        "Purpose: split long text into Instagram carousel slides by sentence, with per-slide character counts and over-limit flags. Use when turning a post or script into a carousel. Read-only, deterministic, no network. For caption text under the post use caption_format instead.",
       annotations: ann("Carousel Split"),
       inputSchema: {
         text: z.string().describe("Full carousel text"),
@@ -103,7 +103,7 @@ function buildServer(): McpServer {
     "caption_format",
     {
       description:
-        "Assemble a caption (hook + body + hashtags) and validate it against platform limits. Platforms: instagram, threads, tiktok, youtube-shorts.",
+        "Purpose: assemble a caption (hook + body + hashtags) and validate it against platform limits for instagram, threads, tiktok, or youtube-shorts. Use before posting to avoid truncation or hashtag overflow. Read-only, deterministic, no network. For on-screen subtitle lines use subtitle_break instead.",
       annotations: ann("Caption Format"),
       inputSchema: {
         platform: z.enum(["instagram", "threads", "tiktok", "youtube-shorts"]).describe("Target platform"),
@@ -119,7 +119,7 @@ function buildServer(): McpServer {
     "aspect_crop",
     {
       description:
-        "Compute the largest centered crop box to convert a source frame to a target aspect ratio such as 9:16, 4:5 or 1:1, plus the recommended export size.",
+        "Purpose: compute the largest centered crop box to convert a source frame to a target aspect ratio such as 9:16, 4:5, or 1:1, plus the recommended export size. Use when reframing footage for vertical platforms. Read-only, deterministic, no network.",
       annotations: ann("Aspect Crop"),
       inputSchema: {
         sourceWidth: z.number().int().positive().describe("Source width in pixels"),
@@ -135,7 +135,7 @@ function buildServer(): McpServer {
     "hook_score",
     {
       description:
-        "Score a short-form hook line (0-100) against a rule checklist: length, specificity, open loop, direct address, no vague hype, one idea. Returns concrete fixes. Not a virality prediction.",
+        "Purpose: score a short-form hook line 0-100 against a rule checklist (length, specificity, open loop, direct address, no vague hype, one idea) with concrete fixes. Use when drafting the first line or first 2 seconds. Not a virality prediction. Read-only, deterministic, no network.",
       annotations: ann("Hook Score"),
       inputSchema: { text: z.string().describe("Hook line to score") },
     },
@@ -158,7 +158,7 @@ function buildServer(): McpServer {
     "media_qc_check",
     {
       description:
-        "QC a rendered Reel/Short/TikTok file from measured values (ffprobe + loudnorm): 9:16 aspect, resolution, fps, duration limit, codec, loudness vs -14 LUFS, true peak, leading dead air. Returns score, pass/review/fail verdict, per-check fixes and ready-to-run FFmpeg repair commands.",
+        "Purpose: QC a rendered Reel/Short/TikTok file from measured values (ffprobe + loudnorm): 9:16 aspect, resolution, fps, duration limit, codec, loudness vs -14 LUFS, true peak, leading dead air. Use after rendering, before posting. Returns score, pass/review/fail verdict, per-check fixes and ready-to-run FFmpeg repair commands. Read-only, deterministic, no network. For media+captions+safe-zone together use pre_publish_qc instead.",
       annotations: ann("Media QC Check"),
       inputSchema: mediaShape,
     },
@@ -169,7 +169,7 @@ function buildServer(): McpServer {
     "caption_qc_check",
     {
       description:
-        "QC an SRT/VTT caption file before publishing: reading speed (CPS, stricter for Korean), flash cues under 0.5s, overlaps, line count and line length for vertical video. Returns score, verdict and per-cue issues with fixes.",
+        "Purpose: QC an SRT/VTT caption file before publishing: reading speed (CPS, stricter for Korean), flash cues under 0.5s, overlaps, line count and line length for vertical video. Use when a caption file exists. Returns score, verdict and per-cue issues with fixes. Read-only, deterministic, no network. For breaking new subtitle text into lines use subtitle_break instead.",
       annotations: ann("Caption QC Check"),
       inputSchema: {
         captionText: z.string().describe("Full SRT or VTT file contents"),
@@ -185,7 +185,7 @@ function buildServer(): McpServer {
     "pre_publish_qc",
     {
       description:
-        "One-call pre-publish gate for AI-agent pipelines: media QC + caption QC + subtitle safe-zone in a single verdict. Blockers are listed first; ship only on pass, review warnings, fix blockers. Same input, same verdict, every run.",
+        "Purpose: one-call pre-publish gate for AI-agent pipelines combining media QC, caption QC, and subtitle safe-zone into a single verdict. Use immediately before posting; blockers are listed first, ship only on pass. Same input, same verdict, every run. Read-only, deterministic, no network. For single-aspect checks use media_qc_check or caption_qc_check instead.",
       annotations: ann("Pre-Publish QC Gate"),
       inputSchema: {
         ...mediaShape,
