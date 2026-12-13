@@ -18,9 +18,23 @@ import {
 } from "./tools.js";
 
 function buildServer(): McpServer {
-  const server = new McpServer({ name: "creator-toolkit", version: "1.1.0" });
-  const text = (v: unknown) => ({
+  const server = new McpServer(
+    { name: "creator-toolkit", version: "1.2.0" },
+    {
+      instructions:
+        "Pre-publish QA gate for short-form video. Before posting a Reel/Short/TikTok, call pre_publish_qc with ffprobe/loudnorm measurements and caption text if available. Ship only on verdict=pass; fix blockers first, then re-check. Use media_qc_check or caption_qc_check for single-aspect checks, safe_zone_check for on-screen text placement, hook_score for the opening line. All tools are read-only and deterministic: same input, same verdict.",
+    },
+  );
+  const ann = (title: string) => ({
+    title,
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  });
+  const text = (v: Record<string, unknown>) => ({
     content: [{ type: "text" as const, text: JSON.stringify(v, null, 2) }],
+    structuredContent: v,
   });
 
   server.registerTool(
@@ -28,6 +42,7 @@ function buildServer(): McpServer {
     {
       description:
         "Split a short-form video (Reel/Short/TikTok) into a scene-by-scene timing plan with start/end seconds and roles (hook, body, ending). Pace: fast = short hook scene, calm = long opening take, even = equal scenes.",
+      annotations: ann("Reel Timing Plan"),
       inputSchema: {
         totalSeconds: z.number().positive().describe("Total video length in seconds"),
         sceneCount: z.number().int().min(1).max(60).describe("Number of scenes"),
@@ -42,6 +57,7 @@ function buildServer(): McpServer {
     {
       description:
         "Break subtitle text into balanced lines for vertical video (default max 16 chars/line, 2 lines), and say whether it fits or must be split into two cues.",
+      annotations: ann("Subtitle Line Break"),
       inputSchema: {
         text: z.string().describe("Subtitle text (Korean or English)"),
         maxCharsPerLine: z.number().int().min(6).max(60).default(16),
@@ -56,8 +72,9 @@ function buildServer(): McpServer {
     {
       description:
         "Check whether on-screen text/graphics at a given vertical position survive platform UI and profile-grid cropping. Platforms: instagram-reel, youtube-shorts, tiktok. Positions are percent of frame height from the top.",
+      annotations: ann("Safe Zone Check"),
       inputSchema: {
-        platform: z.string(),
+        platform: z.enum(["instagram-reel", "youtube-shorts", "tiktok"]).describe("Target platform"),
         topPercent: z.number().min(0).max(100).describe("Element top edge, % from frame top"),
         heightPercent: z.number().min(0).max(100).describe("Element height, % of frame height"),
       },
@@ -71,9 +88,10 @@ function buildServer(): McpServer {
     {
       description:
         "Split long text into Instagram carousel slides by sentence, with per-slide character counts and over-limit flags.",
+      annotations: ann("Carousel Split"),
       inputSchema: {
-        text: z.string(),
-        slideCount: z.number().int().min(1).max(20),
+        text: z.string().describe("Full carousel text"),
+        slideCount: z.number().int().min(1).max(20).describe("Number of slides"),
         maxCharsPerSlide: z.number().int().min(40).max(2000).default(220),
       },
     },
@@ -86,11 +104,12 @@ function buildServer(): McpServer {
     {
       description:
         "Assemble a caption (hook + body + hashtags) and validate it against platform limits. Platforms: instagram, threads, tiktok, youtube-shorts.",
+      annotations: ann("Caption Format"),
       inputSchema: {
-        platform: z.string(),
+        platform: z.enum(["instagram", "threads", "tiktok", "youtube-shorts"]).describe("Target platform"),
         hook: z.string().describe("First line"),
-        body: z.string().default(""),
-        hashtags: z.array(z.string()).default([]),
+        body: z.string().default("").describe("Caption body after the hook line"),
+        hashtags: z.array(z.string()).default([]).describe("Hashtags without #"),
       },
     },
     async ({ platform, hook, body, hashtags }) => text(captionFormat(platform, hook, body, hashtags)),
@@ -101,9 +120,10 @@ function buildServer(): McpServer {
     {
       description:
         "Compute the largest centered crop box to convert a source frame to a target aspect ratio such as 9:16, 4:5 or 1:1, plus the recommended export size.",
+      annotations: ann("Aspect Crop"),
       inputSchema: {
-        sourceWidth: z.number().int().positive(),
-        sourceHeight: z.number().int().positive(),
+        sourceWidth: z.number().int().positive().describe("Source width in pixels"),
+        sourceHeight: z.number().int().positive().describe("Source height in pixels"),
         targetRatio: z.string().describe('e.g. "9:16"'),
       },
     },
@@ -116,17 +136,18 @@ function buildServer(): McpServer {
     {
       description:
         "Score a short-form hook line (0-100) against a rule checklist: length, specificity, open loop, direct address, no vague hype, one idea. Returns concrete fixes. Not a virality prediction.",
-      inputSchema: { text: z.string() },
+      annotations: ann("Hook Score"),
+      inputSchema: { text: z.string().describe("Hook line to score") },
     },
     async ({ text: t }) => text(hookScore(t)),
   );
 
   const mediaShape = {
     platform: z.enum(["instagram-reel", "youtube-shorts", "tiktok"]),
-    width: z.number().int().positive(),
-    height: z.number().int().positive(),
-    fps: z.number().positive(),
-    durationSec: z.number().positive(),
+    width: z.number().int().positive().describe("Video width in pixels"),
+    height: z.number().int().positive().describe("Video height in pixels"),
+    fps: z.number().positive().describe("Frames per second"),
+    durationSec: z.number().positive().describe("Duration in seconds"),
     videoCodec: z.string().optional().describe('e.g. "h264" from ffprobe'),
     loudnessLufs: z.number().optional().describe("Integrated loudness, target -14 LUFS"),
     truePeakDbtp: z.number().optional().describe("True peak, should be <= -1 dBTP"),
@@ -138,6 +159,7 @@ function buildServer(): McpServer {
     {
       description:
         "QC a rendered Reel/Short/TikTok file from measured values (ffprobe + loudnorm): 9:16 aspect, resolution, fps, duration limit, codec, loudness vs -14 LUFS, true peak, leading dead air. Returns score, pass/review/fail verdict, per-check fixes and ready-to-run FFmpeg repair commands.",
+      annotations: ann("Media QC Check"),
       inputSchema: mediaShape,
     },
     async (input) => text(mediaQcCheck(input)),
@@ -148,6 +170,7 @@ function buildServer(): McpServer {
     {
       description:
         "QC an SRT/VTT caption file before publishing: reading speed (CPS, stricter for Korean), flash cues under 0.5s, overlaps, line count and line length for vertical video. Returns score, verdict and per-cue issues with fixes.",
+      annotations: ann("Caption QC Check"),
       inputSchema: {
         captionText: z.string().describe("Full SRT or VTT file contents"),
         language: z.enum(["ko", "en"]).default("en"),
@@ -163,6 +186,7 @@ function buildServer(): McpServer {
     {
       description:
         "One-call pre-publish gate for AI-agent pipelines: media QC + caption QC + subtitle safe-zone in a single verdict. Blockers are listed first; ship only on pass, review warnings, fix blockers. Same input, same verdict, every run.",
+      annotations: ann("Pre-Publish QC Gate"),
       inputSchema: {
         ...mediaShape,
         captionText: z.string().optional().describe("Optional SRT/VTT contents"),
@@ -172,6 +196,61 @@ function buildServer(): McpServer {
       },
     },
     async (input) => text(prePublishQc(input)),
+  );
+
+  server.registerPrompt(
+    "pre-publish-check",
+    {
+      title: "Pre-publish check",
+      description: "Workflow template: run the full pre-publish QC gate before posting a short-form video.",
+      argsSchema: {
+        platform: z.enum(["instagram-reel", "youtube-shorts", "tiktok"]).describe("Target platform"),
+      },
+    },
+    async ({ platform }) => ({
+      messages: [
+        {
+          role: "user" as const,
+          content: {
+            type: "text" as const,
+            text: `Before posting this ${platform} video, measure it with ffprobe and loudnorm, then call pre_publish_qc with the measurements and caption text. Fix every blocker, re-check until verdict is pass, and only then post.`,
+          },
+        },
+      ],
+    }),
+  );
+
+  server.registerResource(
+    "platform-rules",
+    "creator-toolkit://platform-rules",
+    {
+      title: "Platform rules",
+      description: "Safe-zone bands and caption limits used by Creator Toolkit checks.",
+      mimeType: "text/markdown",
+    },
+    async (uri) => ({
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: "text/markdown",
+          text: [
+            "# Platform rules (Creator Toolkit)",
+            "",
+            "## Safe zones (percent of frame height from top)",
+            "- instagram-reel: keep text between 12% and 72%; profile grid crops top/bottom 240px of 1920.",
+            "- youtube-shorts: keep text between 10% and 70%.",
+            "- tiktok: keep text between 10% and 68%.",
+            "",
+            "## Caption limits",
+            "- instagram: 2200 chars, 30 hashtags. threads: 500 chars, 1 hashtag.",
+            "- tiktok: 2200 chars. youtube-shorts: 5000 chars (title 100).",
+            "",
+            "## Media targets",
+            "- 1080x1920, 30fps+, H.264, loudness -14 LUFS, true peak <= -1 dBTP, no leading dead air.",
+          ].join("\n"),
+        },
+      ],
+    }),
   );
 
   return server;
