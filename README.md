@@ -25,6 +25,8 @@ Built for operators running creator accounts with AI agents (Claude, Cursor, Cha
 
 ## Example
 
+**Example — one call before you post.** A 28s Reel exported at 1080×1920 looked fine, but `pre_publish_qc` returned `verdict: "fail"` (score 60): loudness measured -19.2 LUFS against the -14 target, and subtitles at 82% of frame height would be hidden under the Instagram UI. It returned the exact FFmpeg loudnorm command to fix the audio. After the fixes, the same call returned `verdict: "pass"` (score 100). Ship only on pass.
+
 `safe_zone_check` with an element at 85% height on Instagram Reel returns a "hidden by UI / crop" verdict with the exact safe bounds — the kind of platform rule an LLM routinely gets wrong.
 
 `hook_score` on "The secret to doubling your sales in under a week." returns score 67 with per-check pass/fail and concrete fixes (add a number, speak to one viewer).
