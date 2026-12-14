@@ -51,7 +51,7 @@ No external API keys, no network calls in tool logic, no data stored.
 ## Test
 
 ```bash
-npm test   # 12 tests
+npm test   # 17 tests
 ```
 
 Tags: instagram, reels, youtube-shorts, tiktok, subtitles, carousel, captions, hook, safe-zone, creator-tools, mcp-server

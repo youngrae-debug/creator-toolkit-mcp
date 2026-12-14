@@ -118,3 +118,33 @@ test("prePublishQc combines media, captions and safe zone", () => {
   assert.equal(bad.verdict, "fail");
   assert.ok(bad.blockers.some((b) => b.includes("safe-zone")));
 });
+
+test("detail: 29.97fps is nominal 30, not a warning", () => {
+  const r = mediaQcCheck({ platform: "instagram-reel", width: 1080, height: 1920, fps: 29.97, durationSec: 27 });
+  assert.equal(r.checks.find((c) => c.rule.includes("Frame")).status, "pass");
+});
+
+test("detail: spaceless Korean subtitle chunks by character", () => {
+  const r = subtitleBreak("우리가머문모든순간은영화속주인공이었어요", 16, 2);
+  assert.ok(r.lines.every((l) => Array.from(l).length <= 16));
+  assert.equal(r.fits, true);
+});
+
+test("detail: hashtags are cleaned and deduped", () => {
+  const r = captionFormat("instagram", "Hook", "", ["#my tag", "reels", "Reels", " ", "#"]);
+  assert.ok(r.caption.includes("#mytag #reels"));
+  assert.ok(!r.caption.includes("# #"));
+});
+
+test("detail: crop box uses even dimensions for codecs", () => {
+  const c = aspectCrop(1000, 1000, "9:16");
+  assert.equal(c.cropWidth % 2, 0);
+  assert.equal(c.cropHeight % 2, 0);
+});
+
+test("detail: hook direct address, timestamp padding, invalid cue", () => {
+  assert.ok(hookScore("너는 왜 3초 만에 나가?").checks[3].pass);
+  const bad = captionQcCheck("1\n00:00:03,000 --> 00:00:01,000\nhello\n", "en");
+  assert.ok(bad.issues.some((i) => i.kind === "invalid-duration"));
+  assert.ok(!bad.issues.some((i) => i.detail.includes("Infinity")));
+});

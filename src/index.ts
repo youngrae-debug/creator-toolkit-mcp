@@ -19,7 +19,7 @@ import {
 
 function buildServer(): McpServer {
   const server = new McpServer(
-    { name: "creator-toolkit", version: "1.2.1" },
+    { name: "creator-toolkit", version: "1.2.2" },
     {
       instructions:
         "Pre-publish QA gate for short-form video. Before posting a Reel/Short/TikTok, call pre_publish_qc with ffprobe/loudnorm measurements and caption text if available. Ship only on verdict=pass; fix blockers first, then re-check. Use media_qc_check or caption_qc_check for single-aspect checks, safe_zone_check for on-screen text placement, hook_score for the opening line. All tools are read-only and deterministic: same input, same verdict.",
@@ -237,9 +237,9 @@ function buildServer(): McpServer {
             "# Platform rules (Creator Toolkit)",
             "",
             "## Safe zones (percent of frame height from top)",
-            "- instagram-reel: keep text between 12% and 72%; profile grid crops top/bottom 240px of 1920.",
-            "- youtube-shorts: keep text between 10% and 70%.",
-            "- tiktok: keep text between 10% and 68%.",
+            "- instagram-reel: keep text between 12.5% and 75%; profile grid crops top/bottom 240px of 1920.",
+            "- youtube-shorts: keep text between 10% and 78%.",
+            "- tiktok: keep text between 10% and 75%.",
             "",
             "## Caption limits",
             "- instagram: 2200 chars, 30 hashtags. threads: 500 chars, 1 hashtag.",

@@ -30,7 +30,7 @@ Requirements: Node.js 18 or newer, git.
    }
    ```
 
-3. Restart/reconnect the MCP server in the client. Verify by listing tools — you should see 10 tools, including `pre_publish_qc`, `media_qc_check`, and `safe_zone_check`. A quick smoke test: call `hook_score` with `{"hook": "The secret to doubling your sales in under a week."}` and expect a score with per-check fixes.
+3. Restart/reconnect the MCP server in the client. Verify by listing tools — you should see 10 tools, including `pre_publish_qc`, `media_qc_check`, and `safe_zone_check`. A quick smoke test: call `hook_score` with `{"text": "The secret to doubling your sales in under a week."}` and expect a score with per-check fixes.
 
 Notes:
 - The server runs over stdio when `PORT` is not set. Do not set `PORT` for local stdio use.

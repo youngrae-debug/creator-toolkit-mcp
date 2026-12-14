@@ -1,5 +1,10 @@
 // Pure, deterministic creator tools. No network, no API keys.
 
+/** Count user-perceived characters (emoji/combining marks count once). */
+function charLen(s: string): number {
+  return Array.from(s).length;
+}
+
 export interface TimingScene {
   scene: number;
   startSec: number;
@@ -39,6 +44,10 @@ export function reelTimingPlan(
     });
     cursor += dur;
   }
+  // Rounding must not drift the plan away from the requested total.
+  const last = scenes[scenes.length - 1];
+  last.endSec = round2(totalSeconds);
+  last.durationSec = round2(last.endSec - last.startSec);
   return {
     scenes,
     avgSceneSec: round2(totalSeconds / sceneCount),
@@ -59,11 +68,19 @@ export function subtitleBreak(
 ): { lines: string[]; fits: boolean; suggestion: string } {
   const clean = text.trim().replace(/\s+/g, " ");
   if (!clean) return { lines: [], fits: true, suggestion: "Empty text." };
-  const words = clean.split(" ");
+  // Korean captions often have no spaces; chunk over-long words by character.
+  const words = clean.split(" ").flatMap((w) => {
+    if (charLen(w) <= maxCharsPerLine) return [w];
+    const chars = Array.from(w);
+    const chunks: string[] = [];
+    for (let i = 0; i < chars.length; i += maxCharsPerLine)
+      chunks.push(chars.slice(i, i + maxCharsPerLine).join(""));
+    return chunks;
+  });
   const lines: string[] = [];
   let line = "";
   for (const w of words) {
-    if (line && (line + " " + w).length > maxCharsPerLine) {
+    if (line && charLen(line + " " + w) > maxCharsPerLine) {
       lines.push(line);
       line = w;
     } else {
@@ -72,13 +89,13 @@ export function subtitleBreak(
   }
   if (line) lines.push(line);
   // Balance two lines when possible so neither is a widow.
-  if (lines.length === 2 && Math.abs(lines[0].length - lines[1].length) > 6) {
+  if (lines.length === 2 && Math.abs(charLen(lines[0]) - charLen(lines[1])) > 6) {
     const all = clean.split(" ");
     let best = 1;
     let bestDiff = Infinity;
     for (let i = 1; i < all.length; i++) {
-      const a = all.slice(0, i).join(" ").length;
-      const b = all.slice(i).join(" ").length;
+      const a = charLen(all.slice(0, i).join(" "));
+      const b = charLen(all.slice(i).join(" "));
       if (a <= maxCharsPerLine && b <= maxCharsPerLine && Math.abs(a - b) < bestDiff) {
         bestDiff = Math.abs(a - b);
         best = i;
@@ -89,7 +106,7 @@ export function subtitleBreak(
       lines[1] = all.slice(best).join(" ");
     }
   }
-  const fits = lines.length <= maxLines && lines.every((l) => l.length <= maxCharsPerLine);
+  const fits = lines.length <= maxLines && lines.every((l) => charLen(l) <= maxCharsPerLine);
   return {
     lines,
     fits,
@@ -195,7 +212,14 @@ export function captionFormat(
       `Unknown platform "${platform}". Use one of: ${Object.keys(CAPTION_LIMITS).join(", ")}`,
     );
   }
-  const tags = hashtags.map((h) => (h.startsWith("#") ? h : "#" + h.replace(/\s+/g, "")));
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const h of hashtags) {
+    const cleanTag = h.trim().replace(/^#+/, "").replace(/\s+/g, "");
+    if (!cleanTag || seen.has(cleanTag.toLowerCase())) continue;
+    seen.add(cleanTag.toLowerCase());
+    tags.push("#" + cleanTag);
+  }
   const caption = [hook.trim(), body.trim(), tags.join(" ")].filter(Boolean).join("\n\n");
   const warnings: string[] = [];
   if (caption.length > lim.maxChars)
@@ -222,6 +246,9 @@ export function aspectCrop(
     cropHeight = sourceHeight;
     cropWidth = Math.round(sourceHeight * ratio);
   }
+  // H.264/HEVC need even dimensions; an odd crop box fails or shifts on encode.
+  cropWidth = Math.max(2, cropWidth - (cropWidth % 2));
+  cropHeight = Math.max(2, cropHeight - (cropHeight % 2));
   return {
     cropWidth,
     cropHeight,
@@ -249,7 +276,7 @@ export function hookScore(text: string): {
     { rule: "Under 60 characters (readable in 1 second)", pass: t.length > 0 && t.length <= 60 },
     { rule: "Contains a number or specific detail", pass: /\d/.test(t) },
     { rule: "Opens a loop (question, contrast or 'but/why/how')", pass: /[?？]|\b(but|why|how|stop|never|secret)\b|왜|하지만|비밀|멈춰/i.test(t) },
-    { rule: "Speaks to one viewer ('you' / 당신 / 너)", pass: /\byou\b|당신|여러분/i.test(t) },
+    { rule: "Speaks to one viewer ('you' / 당신 / 너)", pass: /\byou\b|당신|여러분|(^|\s)너(는|가|의|를|도|에게)?(\s|[?!.,]|$)/i.test(t) },
     { rule: "No vague hype words (amazing, best ever, 대박)", pass: !/amazing|best ever|incredible|대박|최고의/i.test(t) },
     { rule: "One idea only (no comma-stacked claims)", pass: (t.match(/,/g) ?? []).length <= 1 },
   ];
@@ -348,7 +375,7 @@ export function mediaQcCheck(input: MediaQcInput): {
 
   checks.push({
     rule: "Frame rate 30fps or higher",
-    status: input.fps >= 30 ? "pass" : input.fps >= 24 ? "warn" : "fail",
+    status: input.fps >= 29.9 ? "pass" : input.fps >= 23.9 ? "warn" : "fail", // 29.97/23.976 are nominal 30/24
     detail: `${input.fps}fps`,
     fix: "Export at 30fps minimum for smooth motion on Reels/Shorts/TikTok.",
   });
@@ -393,6 +420,9 @@ export function mediaQcCheck(input: MediaQcInput): {
       detail: `${input.truePeakDbtp} dBTP`,
       fix: "Apply a limiter at -1.5 dBTP to avoid clipping after platform re-encode.",
     });
+    if (input.truePeakDbtp > -1) {
+      cmds.push("ffmpeg -i input.mp4 -af loudnorm=I=-14:TP=-1.5:LRA=11 -c:v copy output.mp4");
+    }
   }
 
   if (input.leadingSilenceSec !== undefined) {
@@ -426,7 +456,7 @@ interface Cue {
 function parseTimestamp(ts: string): number {
   const m = ts.trim().match(/(?:(\d+):)?(\d+):(\d+)[,.](\d+)/);
   if (!m) return NaN;
-  return Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000;
+  return Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4].padEnd(3, "0").slice(0, 3)) / 1000;
 }
 
 export function parseCaptions(text: string): Cue[] {
@@ -485,25 +515,30 @@ export function captionQcCheck(
   let maxCps = 0;
   cues.forEach((cue, i) => {
     const dur = cue.endSec - cue.startSec;
-    const chars = cue.lines.join(" ").length;
+    const chars = charLen(cue.lines.join(" "));
     const cps = dur > 0 ? chars / dur : Infinity;
     cpsSum += Math.min(cps, 99);
     maxCps = Math.max(maxCps, Math.min(cps, 99));
 
-    if (dur < 0.5) {
+    if (dur <= 0) {
+      issues.push({ cue: cue.index, kind: "invalid-duration", status: "fail", detail: `Cue ends at ${cue.endSec.toFixed(2)}s, at or before its start ${cue.startSec.toFixed(2)}s.`, fix: "Fix the timestamps so the cue ends after it starts." });
+    } else if (dur < 0.5) {
       issues.push({ cue: cue.index, kind: "flash-cue", status: "fail", detail: `Cue shows for ${dur.toFixed(2)}s; viewers cannot read it.`, fix: "Extend to at least 0.8s or merge with the next cue." });
     }
-    if (cps > maxCpsLimit) {
+    if (cue.lines.length === 0) {
+      issues.push({ cue: cue.index, kind: "empty-cue", status: "warn", detail: "Cue has timestamps but no text.", fix: "Remove the empty cue or add its text." });
+    }
+    if (dur > 0 && cps > maxCpsLimit) {
       issues.push({ cue: cue.index, kind: "reading-speed", status: "fail", detail: `${cps.toFixed(1)} chars/sec exceeds ${maxCpsLimit} CPS (${language}).`, fix: "Shorten the line or give the cue more time." });
-    } else if (cps > maxCpsLimit * 0.85) {
+    } else if (dur > 0 && cps > maxCpsLimit * 0.85) {
       issues.push({ cue: cue.index, kind: "reading-speed", status: "warn", detail: `${cps.toFixed(1)} chars/sec is close to the ${maxCpsLimit} CPS limit.`, fix: "Trim a few characters for comfort." });
     }
     if (cue.lines.length > 2) {
       issues.push({ cue: cue.index, kind: "too-many-lines", status: "warn", detail: `${cue.lines.length} lines in one cue.`, fix: "Keep at most 2 lines; split the cue." });
     }
     for (const line of cue.lines) {
-      if (line.length > lineLimit) {
-        issues.push({ cue: cue.index, kind: "line-too-long", status: "warn", detail: `Line is ${line.length} chars (limit ${lineLimit}): "${line.slice(0, 40)}..."`, fix: "Break the line or shorten it so it fits the vertical frame." });
+      if (charLen(line) > lineLimit) {
+        issues.push({ cue: cue.index, kind: "line-too-long", status: "warn", detail: `Line is ${charLen(line)} chars (limit ${lineLimit}): "${line.slice(0, 40)}..."`, fix: "Break the line or shorten it so it fits the vertical frame." });
       }
     }
     const next = cues[i + 1];
