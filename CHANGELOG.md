@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.3 (2026-12-15)
+- Tool descriptions now start with the service name ("Creator Toolkit: ...") for directory review requirements (PlayMCP). No behavior change.
+
 ## 1.2.2 (2026-12-14)
 - 29.97/23.976fps now pass as nominal 30/24 instead of warning.
 - Spaceless Korean subtitles chunk by character instead of overflowing one line.
