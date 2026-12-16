@@ -632,14 +632,28 @@ export function prePublishQc(input: MediaQcInput & {
       ? safeZoneCheck(input.platform, input.subtitleTopPercent, input.subtitleHeightPercent ?? 8)
       : null;
 
+  // Height-omitted boundary classification: an assumed height must not
+  // manufacture a fail when the outcome depends on the real height.
+  const zone = SAFE_ZONES[input.platform] ?? SAFE_ZONES["instagram-reel"];
+  const safeTop = zone.topPct;
+  const safeBottom = 100 - zone.bottomPct;
+  const heightOmitted = input.subtitleTopPercent !== undefined && input.subtitleHeightPercent === undefined;
+  const top = input.subtitleTopPercent ?? -1;
+  const heightDependent = heightOmitted && top >= safeTop && top < safeBottom;
+  const topPartialCertain = heightOmitted && top < safeTop;
+
   const blockers: string[] = [];
   for (const c of media.checks) if (c.status === "fail") blockers.push(`media: ${c.rule} — ${c.detail}`);
   if (captions) for (const i of captions.issues) if (i.status === "fail") blockers.push(`caption cue ${i.cue}: ${i.detail}`);
-  if (safeZone && safeZone.verdict !== "safe") blockers.push(`safe-zone: subtitles ${safeZone.verdict}. ${safeZone.safeBand}`);
+  if (safeZone && safeZone.verdict !== "safe" && !heightDependent) {
+    blockers.push(topPartialCertain
+      ? `safe-zone: subtitle top at ${top}% starts in the top UI zone, so partial covering is certain regardless of height; measure subtitleHeightPercent for the full extent. ${safeZone.safeBand}`
+      : `safe-zone: subtitles ${safeZone.verdict}. ${safeZone.safeBand}`);
+  }
 
   const parts = [media.score];
   if (captions) parts.push(captions.score);
-  if (safeZone) parts.push(safeZone.verdict === "safe" ? 100 : safeZone.verdict === "partially covered" ? 60 : 20);
+  if (safeZone && !heightDependent && !topPartialCertain) parts.push(safeZone.verdict === "safe" ? 100 : safeZone.verdict === "partially covered" ? 60 : 20);
   const score = Math.round(parts.reduce((a, b) => a + b, 0) / parts.length);
   const notChecked: NotCheckedItem[] = [...media.coverage.notChecked];
   const noCaptionsIntended = input.captionIntent === "none-intentional";
@@ -658,9 +672,9 @@ export function prePublishQc(input: MediaQcInput & {
   const checked = [
     ...media.coverage.checked.map((r) => `media: ${r}`),
     ...(captions ? ["captions: reading speed, flash cues, overlaps, line length"] : []),
-    ...(safeZone ? ["safe-zone: subtitle position vs platform UI"] : []),
+    ...(safeZone ? [heightDependent ? "safe-zone: estimated with assumed 8% height (not measured)" : "safe-zone: subtitle position vs platform UI"] : []),
   ];
-  const subVerdicts = [media.verdict, captions?.verdict, safeZone?.verdict];
+  const subVerdicts = [media.verdict, captions?.verdict, heightDependent ? undefined : safeZone?.verdict];
   const verdict = blockers.length > 0 || subVerdicts.includes("fail")
     ? "fail"
     : notChecked.length > 0 || contradictions.length > 0 || subVerdicts.includes("review") || safeZone?.verdict === "partially covered"

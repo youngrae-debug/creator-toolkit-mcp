@@ -232,3 +232,20 @@ test("intent declarations contradicting measurements stay review", () => {
   assert.equal(captioned.verdict, "review");
   assert.ok(captioned.coverage.contradictions.some((c) => c.startsWith("captionIntent")));
 });
+
+test("height-omitted boundary cases do not manufacture fail or pass", () => {
+  const base = {
+    platform: "instagram-reel", width: 1080, height: 1920, fps: 30,
+    durationSec: 27, videoCodec: "h264", loudnessLufs: -14.2,
+    truePeakDbtp: -1.5, leadingSilenceSec: 0.1,
+    captionText: "1\n00:00:00,000 --> 00:00:02,000\nWe stayed a little longer\n",
+    captionLanguage: "en",
+  };
+  assert.equal(prePublishQc({ ...base, subtitleTopPercent: 72 }).verdict, "review");
+  assert.equal(prePublishQc({ ...base, subtitleTopPercent: 72, subtitleHeightPercent: 2 }).verdict, "pass");
+  assert.equal(prePublishQc({ ...base, subtitleTopPercent: 82 }).verdict, "fail");
+  assert.equal(prePublishQc({ ...base, subtitleTopPercent: 72, loudnessLufs: -19.2 }).verdict, "fail");
+  const topZone = prePublishQc({ ...base, subtitleTopPercent: 5 });
+  assert.equal(topZone.verdict, "fail");
+  assert.ok(topZone.blockers.some((b) => b.includes("partial covering is certain")));
+});
