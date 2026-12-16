@@ -139,7 +139,7 @@ export function safeZoneCheck(
   platform: string,
   topPercent: number,
   heightPercent: number,
-): { platform: string; verdict: string; safeBand: string; note: string } {
+): { platform: string; verdict: string; safeBand: string; note: string; basis: string } {
   const z = SAFE_ZONES[platform];
   if (!z) {
     throw new Error(
@@ -160,6 +160,7 @@ export function safeZoneCheck(
     verdict,
     safeBand: `Keep elements between ${safeTop}% and ${safeBottom}% of frame height.`,
     note: z.note,
+    basis: "Recommended safe-zone percentages based on typical platform UI; not a platform guarantee. UI layouts change, so verify in the app preview.",
   };
 }
 
@@ -311,6 +312,7 @@ export interface MediaQcInput {
   loudnessLufs?: number;
   truePeakDbtp?: number;
   leadingSilenceSec?: number;
+  audioIntent?: "present" | "intentional-silence";
 }
 
 const DURATION_LIMITS: Record<string, number> = {
@@ -328,6 +330,21 @@ function scoreChecks(checks: QcCheck[]): number {
   return Math.max(0, score);
 }
 
+export interface NotCheckedItem {
+  item: string;
+  input: string;
+  howToMeasure: string;
+}
+
+export interface Coverage {
+  complete: boolean;
+  checked: string[];
+  notChecked: NotCheckedItem[];
+  notApplicable: string[];
+  contradictions: string[];
+  note: string;
+}
+
 function verdictOf(checks: QcCheck[]): "pass" | "review" | "fail" {
   if (checks.some((c) => c.status === "fail")) return "fail";
   if (checks.some((c) => c.status === "warn")) return "review";
@@ -343,6 +360,8 @@ export function mediaQcCheck(input: MediaQcInput): {
   score: number;
   verdict: string;
   checks: QcCheck[];
+  basis: string;
+  coverage: Coverage;
   ffmpegFixCommands: string[];
 } {
   const limit = DURATION_LIMITS[input.platform];
@@ -437,11 +456,33 @@ export function mediaQcCheck(input: MediaQcInput): {
     }
   }
 
+  const notChecked: NotCheckedItem[] = [];
+  if (!input.videoCodec) notChecked.push({ item: "Video codec", input: "videoCodec", howToMeasure: "ffprobe stream codec_name" });
+  const intentionalSilence = input.audioIntent === "intentional-silence";
+  if (!intentionalSilence && input.loudnessLufs === undefined) notChecked.push({ item: "Integrated loudness", input: "loudnessLufs", howToMeasure: "ffmpeg loudnorm print_format=json, input_i; or set audioIntent=intentional-silence" });
+  if (!intentionalSilence && input.truePeakDbtp === undefined) notChecked.push({ item: "True peak", input: "truePeakDbtp", howToMeasure: "ffmpeg loudnorm print_format=json, input_tp; or set audioIntent=intentional-silence" });
+  if (!intentionalSilence && input.leadingSilenceSec === undefined) notChecked.push({ item: "Leading silence", input: "leadingSilenceSec", howToMeasure: "ffmpeg silencedetect, first silence_end when silence starts at 0; or set audioIntent=intentional-silence" });
+  const contradictions: string[] = [];
+  if (intentionalSilence && (input.loudnessLufs !== undefined || input.truePeakDbtp !== undefined || input.leadingSilenceSec !== undefined)) {
+    contradictions.push("audioIntent=intentional-silence conflicts with provided audio measurements; remove the declaration or the measurements");
+  }
+  const baseVerdict = verdictOf(checks);
   return {
     platform: input.platform,
     score: scoreChecks(checks),
-    verdict: verdictOf(checks),
+    verdict: baseVerdict === "pass" && (notChecked.length > 0 || contradictions.length > 0) ? "review" : baseVerdict,
     checks,
+    basis: "Score uses recommended thresholds (fail -20, warn -7) for pre-publish triage; it is not a platform guarantee or a prediction of reach.",
+    coverage: {
+      complete: notChecked.length === 0 && contradictions.length === 0,
+      checked: checks.map((c) => c.rule),
+      notChecked,
+      notApplicable: intentionalSilence && contradictions.length === 0 ? ["Audio loudness, true peak, leading silence: intentional silence declared"] : [],
+      contradictions,
+      note: notChecked.length === 0
+        ? "All media checks ran. Score covers every media item."
+        : "Score covers checked items only. Unchecked or contradictory items are not a pass; resolve them for a complete verdict.",
+    },
     ffmpegFixCommands: cmds,
   };
 }
@@ -568,6 +609,7 @@ export function captionQcCheck(
  */
 export function prePublishQc(input: MediaQcInput & {
   captionText?: string;
+  captionIntent?: "present" | "none-intentional";
   captionLanguage?: "ko" | "en";
   subtitleTopPercent?: number;
   subtitleHeightPercent?: number;
@@ -575,6 +617,8 @@ export function prePublishQc(input: MediaQcInput & {
   score: number;
   verdict: string;
   blockers: string[];
+  basis: string;
+  coverage: Coverage;
   media: ReturnType<typeof mediaQcCheck>;
   captions: ReturnType<typeof captionQcCheck> | null;
   safeZone: ReturnType<typeof safeZoneCheck> | null;
@@ -588,15 +632,74 @@ export function prePublishQc(input: MediaQcInput & {
       ? safeZoneCheck(input.platform, input.subtitleTopPercent, input.subtitleHeightPercent ?? 8)
       : null;
 
+  // Height-omitted boundary classification: an assumed height must not
+  // manufacture a fail when the outcome depends on the real height.
+  const zone = SAFE_ZONES[input.platform] ?? SAFE_ZONES["instagram-reel"];
+  const safeTop = zone.topPct;
+  const safeBottom = 100 - zone.bottomPct;
+  const heightOmitted = input.subtitleTopPercent !== undefined && input.subtitleHeightPercent === undefined;
+  const top = input.subtitleTopPercent ?? -1;
+  const heightDependent = heightOmitted && top >= safeTop && top < safeBottom;
+  const topPartialCertain = heightOmitted && top < safeTop;
+
   const blockers: string[] = [];
   for (const c of media.checks) if (c.status === "fail") blockers.push(`media: ${c.rule} — ${c.detail}`);
   if (captions) for (const i of captions.issues) if (i.status === "fail") blockers.push(`caption cue ${i.cue}: ${i.detail}`);
-  if (safeZone && safeZone.verdict !== "safe") blockers.push(`safe-zone: subtitles ${safeZone.verdict}. ${safeZone.safeBand}`);
+  if (safeZone && safeZone.verdict !== "safe" && !heightDependent) {
+    blockers.push(topPartialCertain
+      ? `safe-zone: subtitle top at ${top}% starts in the top UI zone, so partial covering is certain regardless of height; measure subtitleHeightPercent for the full extent. ${safeZone.safeBand}`
+      : `safe-zone: subtitles ${safeZone.verdict}. ${safeZone.safeBand}`);
+  }
 
   const parts = [media.score];
   if (captions) parts.push(captions.score);
-  if (safeZone) parts.push(safeZone.verdict === "safe" ? 100 : safeZone.verdict === "partially covered" ? 60 : 20);
+  if (safeZone && !heightDependent && !topPartialCertain) parts.push(safeZone.verdict === "safe" ? 100 : safeZone.verdict === "partially covered" ? 60 : 20);
   const score = Math.round(parts.reduce((a, b) => a + b, 0) / parts.length);
-  const verdict = blockers.length > 0 ? "fail" : score >= 90 ? "pass" : "review";
-  return { score, verdict, blockers, media, captions, safeZone };
+  const notChecked: NotCheckedItem[] = [...media.coverage.notChecked];
+  const noCaptionsIntended = input.captionIntent === "none-intentional";
+  const contradictions: string[] = [...media.coverage.contradictions];
+  if (noCaptionsIntended && (input.captionText || input.subtitleTopPercent !== undefined)) {
+    contradictions.push("captionIntent=none-intentional conflicts with provided caption text or subtitle position; remove the declaration or the caption inputs");
+  }
+  if (!noCaptionsIntended && input.subtitleTopPercent !== undefined && input.subtitleHeightPercent === undefined) {
+    notChecked.push({ item: "Subtitle height (assumed 8% for safe-zone estimate)", input: "subtitleHeightPercent", howToMeasure: "Measure subtitle block height as percent of frame height; the 8% assumption is not a measurement" });
+  }
+  if (!noCaptionsIntended && input.subtitleTopPercent === undefined && input.subtitleHeightPercent !== undefined) {
+    notChecked.push({ item: "Subtitle top position", input: "subtitleTopPercent", howToMeasure: "Measure subtitle top edge as percent of frame height" });
+  }
+  if (!captions && !noCaptionsIntended) notChecked.push({ item: "Caption file QC", input: "captionText", howToMeasure: "Provide the SRT/VTT caption text; or set captionIntent=none-intentional" });
+  if (!safeZone && !noCaptionsIntended) notChecked.push({ item: "Subtitle safe zone", input: "subtitleTopPercent", howToMeasure: "Measure subtitle top position as percent of frame height; or set captionIntent=none-intentional" });
+  const checked = [
+    ...media.coverage.checked.map((r) => `media: ${r}`),
+    ...(captions ? ["captions: reading speed, flash cues, overlaps, line length"] : []),
+    ...(safeZone ? [heightDependent ? "safe-zone: estimated with assumed 8% height (not measured)" : "safe-zone: subtitle position vs platform UI"] : []),
+  ];
+  const subVerdicts = [media.verdict, captions?.verdict, heightDependent ? undefined : safeZone?.verdict];
+  const verdict = blockers.length > 0 || subVerdicts.includes("fail")
+    ? "fail"
+    : notChecked.length > 0 || contradictions.length > 0 || subVerdicts.includes("review") || safeZone?.verdict === "partially covered"
+      ? "review"
+      : score >= 90 ? "pass" : "review";
+  return {
+    score,
+    verdict,
+    blockers,
+    basis: "Score averages checked parts using recommended thresholds; verdict inherits the worst sub-verdict. Recommended guidance, not a platform guarantee.",
+    coverage: {
+      complete: notChecked.length === 0 && contradictions.length === 0,
+      checked,
+      notChecked,
+      notApplicable: [
+        ...media.coverage.notApplicable,
+        ...(noCaptionsIntended && !contradictions.some((c) => c.startsWith("captionIntent")) ? ["Caption QC and subtitle safe zone: no captions intended declared"] : []),
+      ],
+      contradictions,
+      note: notChecked.length === 0 && contradictions.length === 0
+        ? "All applicable pre-publish checks ran."
+        : "Score covers checked items only. Unchecked or contradictory items cannot pass; verdict is review unless a measured blocker makes it fail.",
+    },
+    media,
+    captions,
+    safeZone,
+  };
 }
