@@ -1,4 +1,8 @@
 // Pure, deterministic creator tools. No network, no API keys.
+/** Count user-perceived characters (emoji/combining marks count once). */
+function charLen(s) {
+    return Array.from(s).length;
+}
 /** Split a short-form video into a scene timing plan. */
 export function reelTimingPlan(totalSeconds, sceneCount, pace) {
     if (totalSeconds <= 0)
@@ -30,6 +34,10 @@ export function reelTimingPlan(totalSeconds, sceneCount, pace) {
         });
         cursor += dur;
     }
+    // Rounding must not drift the plan away from the requested total.
+    const last = scenes[scenes.length - 1];
+    last.endSec = round2(totalSeconds);
+    last.durationSec = round2(last.endSec - last.startSec);
     return {
         scenes,
         avgSceneSec: round2(totalSeconds / sceneCount),
@@ -45,11 +53,20 @@ export function subtitleBreak(text, maxCharsPerLine = 16, maxLines = 2) {
     const clean = text.trim().replace(/\s+/g, " ");
     if (!clean)
         return { lines: [], fits: true, suggestion: "Empty text." };
-    const words = clean.split(" ");
+    // Korean captions often have no spaces; chunk over-long words by character.
+    const words = clean.split(" ").flatMap((w) => {
+        if (charLen(w) <= maxCharsPerLine)
+            return [w];
+        const chars = Array.from(w);
+        const chunks = [];
+        for (let i = 0; i < chars.length; i += maxCharsPerLine)
+            chunks.push(chars.slice(i, i + maxCharsPerLine).join(""));
+        return chunks;
+    });
     const lines = [];
     let line = "";
     for (const w of words) {
-        if (line && (line + " " + w).length > maxCharsPerLine) {
+        if (line && charLen(line + " " + w) > maxCharsPerLine) {
             lines.push(line);
             line = w;
         }
@@ -60,13 +77,13 @@ export function subtitleBreak(text, maxCharsPerLine = 16, maxLines = 2) {
     if (line)
         lines.push(line);
     // Balance two lines when possible so neither is a widow.
-    if (lines.length === 2 && Math.abs(lines[0].length - lines[1].length) > 6) {
+    if (lines.length === 2 && Math.abs(charLen(lines[0]) - charLen(lines[1])) > 6) {
         const all = clean.split(" ");
         let best = 1;
         let bestDiff = Infinity;
         for (let i = 1; i < all.length; i++) {
-            const a = all.slice(0, i).join(" ").length;
-            const b = all.slice(i).join(" ").length;
+            const a = charLen(all.slice(0, i).join(" "));
+            const b = charLen(all.slice(i).join(" "));
             if (a <= maxCharsPerLine && b <= maxCharsPerLine && Math.abs(a - b) < bestDiff) {
                 bestDiff = Math.abs(a - b);
                 best = i;
@@ -77,7 +94,7 @@ export function subtitleBreak(text, maxCharsPerLine = 16, maxLines = 2) {
             lines[1] = all.slice(best).join(" ");
         }
     }
-    const fits = lines.length <= maxLines && lines.every((l) => l.length <= maxCharsPerLine);
+    const fits = lines.length <= maxLines && lines.every((l) => charLen(l) <= maxCharsPerLine);
     return {
         lines,
         fits,
@@ -122,6 +139,7 @@ export function safeZoneCheck(platform, topPercent, heightPercent) {
         verdict,
         safeBand: `Keep elements between ${safeTop}% and ${safeBottom}% of frame height.`,
         note: z.note,
+        basis: "Recommended safe-zone percentages based on typical platform UI; not a platform guarantee. UI layouts change, so verify in the app preview.",
     };
 }
 /** Split long text into carousel slides with per-slide character limits. */
@@ -162,7 +180,15 @@ export function captionFormat(platform, hook, body, hashtags) {
     if (!lim) {
         throw new Error(`Unknown platform "${platform}". Use one of: ${Object.keys(CAPTION_LIMITS).join(", ")}`);
     }
-    const tags = hashtags.map((h) => (h.startsWith("#") ? h : "#" + h.replace(/\s+/g, "")));
+    const seen = new Set();
+    const tags = [];
+    for (const h of hashtags) {
+        const cleanTag = h.trim().replace(/^#+/, "").replace(/\s+/g, "");
+        if (!cleanTag || seen.has(cleanTag.toLowerCase()))
+            continue;
+        seen.add(cleanTag.toLowerCase());
+        tags.push("#" + cleanTag);
+    }
     const caption = [hook.trim(), body.trim(), tags.join(" ")].filter(Boolean).join("\n\n");
     const warnings = [];
     if (caption.length > lim.maxChars)
@@ -185,6 +211,9 @@ export function aspectCrop(sourceWidth, sourceHeight, targetRatio) {
         cropHeight = sourceHeight;
         cropWidth = Math.round(sourceHeight * ratio);
     }
+    // H.264/HEVC need even dimensions; an odd crop box fails or shifts on encode.
+    cropWidth = Math.max(2, cropWidth - (cropWidth % 2));
+    cropHeight = Math.max(2, cropHeight - (cropHeight % 2));
     return {
         cropWidth,
         cropHeight,
@@ -206,7 +235,7 @@ export function hookScore(text) {
         { rule: "Under 60 characters (readable in 1 second)", pass: t.length > 0 && t.length <= 60 },
         { rule: "Contains a number or specific detail", pass: /\d/.test(t) },
         { rule: "Opens a loop (question, contrast or 'but/why/how')", pass: /[?？]|\b(but|why|how|stop|never|secret)\b|왜|하지만|비밀|멈춰/i.test(t) },
-        { rule: "Speaks to one viewer ('you' / 당신 / 너)", pass: /\byou\b|당신|여러분/i.test(t) },
+        { rule: "Speaks to one viewer ('you' / 당신 / 너)", pass: /\byou\b|당신|여러분|(^|\s)너(는|가|의|를|도|에게)?(\s|[?!.,]|$)/i.test(t) },
         { rule: "No vague hype words (amazing, best ever, 대박)", pass: !/amazing|best ever|incredible|대박|최고의/i.test(t) },
         { rule: "One idea only (no comma-stacked claims)", pass: (t.match(/,/g) ?? []).length <= 1 },
     ];
@@ -219,4 +248,300 @@ export function hookScore(text) {
 }
 function round2(n) {
     return Math.round(n * 100) / 100;
+}
+const DURATION_LIMITS = {
+    "instagram-reel": 180,
+    "youtube-shorts": 180,
+    tiktok: 600,
+};
+function scoreChecks(checks) {
+    let score = 100;
+    for (const c of checks) {
+        if (c.status === "fail")
+            score -= 20;
+        else if (c.status === "warn")
+            score -= 7;
+    }
+    return Math.max(0, score);
+}
+function verdictOf(checks) {
+    if (checks.some((c) => c.status === "fail"))
+        return "fail";
+    if (checks.some((c) => c.status === "warn"))
+        return "review";
+    return "pass";
+}
+/**
+ * QC a rendered short-form file from measured values (ffprobe / loudnorm output).
+ * Deterministic thresholds; returns concrete fixes and FFmpeg repair commands.
+ */
+export function mediaQcCheck(input) {
+    const limit = DURATION_LIMITS[input.platform];
+    if (!limit) {
+        throw new Error(`Unknown platform "${input.platform}". Use one of: ${Object.keys(DURATION_LIMITS).join(", ")}`);
+    }
+    const checks = [];
+    const cmds = [];
+    const ratio = input.width / input.height;
+    const target = 9 / 16;
+    checks.push({
+        rule: "9:16 vertical aspect",
+        status: Math.abs(ratio - target) / target <= 0.01 ? "pass" : "fail",
+        detail: `${input.width}x${input.height} (ratio ${ratio.toFixed(3)}, target 0.562)`,
+        fix: "Crop/pad to 1080x1920 before export; letterboxed uploads get cropped by the feed.",
+    });
+    if (Math.abs(ratio - target) / target > 0.01) {
+        cmds.push("ffmpeg -i input.mp4 -vf \"crop=ih*9/16:ih,scale=1080:1920\" -c:a copy output.mp4");
+    }
+    checks.push({
+        rule: "Resolution at least 720x1280 (1080x1920 preferred)",
+        status: input.width >= 1080 && input.height >= 1920 ? "pass" : input.width >= 720 && input.height >= 1280 ? "warn" : "fail",
+        detail: `${input.width}x${input.height}`,
+        fix: "Export 1080x1920 and enable highest-quality upload in the app; lower resolutions are re-compressed harder.",
+    });
+    checks.push({
+        rule: "Frame rate 30fps or higher",
+        status: input.fps >= 29.9 ? "pass" : input.fps >= 23.9 ? "warn" : "fail", // 29.97/23.976 are nominal 30/24
+        detail: `${input.fps}fps`,
+        fix: "Export at 30fps minimum for smooth motion on Reels/Shorts/TikTok.",
+    });
+    checks.push({
+        rule: `Duration within ${input.platform} limit (${limit}s)`,
+        status: input.durationSec <= limit ? "pass" : "fail",
+        detail: `${input.durationSec}s`,
+        fix: `Trim to ${limit}s or split into parts.`,
+    });
+    if (input.videoCodec) {
+        const codec = input.videoCodec.toLowerCase();
+        checks.push({
+            rule: "Video codec H.264 / HEVC / AV1",
+            status: ["h264", "hevc", "h265", "av1"].includes(codec) ? "pass" : "warn",
+            detail: input.videoCodec,
+            fix: "Re-encode to H.264 (yuv420p) for the most predictable platform handling.",
+        });
+        if (!["h264", "hevc", "h265", "av1"].includes(codec)) {
+            cmds.push("ffmpeg -i input.mp4 -c:v libx264 -pix_fmt yuv420p -profile:v high -c:a aac output.mp4");
+        }
+    }
+    if (input.loudnessLufs !== undefined) {
+        const dev = Math.abs(input.loudnessLufs - -14);
+        checks.push({
+            rule: "Integrated loudness near -14 LUFS",
+            status: dev <= 2 ? "pass" : dev <= 4 ? "warn" : "fail",
+            detail: `${input.loudnessLufs} LUFS (target -14)`,
+            fix: "Normalize loudness; platforms turn loud audio down but do not turn quiet audio up.",
+        });
+        if (dev > 2) {
+            cmds.push("ffmpeg -i input.mp4 -af loudnorm=I=-14:TP=-1.5:LRA=11 -c:v copy output.mp4");
+        }
+    }
+    if (input.truePeakDbtp !== undefined) {
+        checks.push({
+            rule: "True peak at or below -1 dBTP",
+            status: input.truePeakDbtp <= -1 ? "pass" : input.truePeakDbtp <= 0 ? "warn" : "fail",
+            detail: `${input.truePeakDbtp} dBTP`,
+            fix: "Apply a limiter at -1.5 dBTP to avoid clipping after platform re-encode.",
+        });
+        if (input.truePeakDbtp > -1) {
+            cmds.push("ffmpeg -i input.mp4 -af loudnorm=I=-14:TP=-1.5:LRA=11 -c:v copy output.mp4");
+        }
+    }
+    if (input.leadingSilenceSec !== undefined) {
+        checks.push({
+            rule: "No dead air before the hook (<=0.3s leading silence)",
+            status: input.leadingSilenceSec <= 0.3 ? "pass" : input.leadingSilenceSec <= 1 ? "warn" : "fail",
+            detail: `${input.leadingSilenceSec}s of leading silence`,
+            fix: "Trim leading silence; the first second decides the swipe.",
+        });
+        if (input.leadingSilenceSec > 0.3) {
+            cmds.push("ffmpeg -i input.mp4 -af silenceremove=start_periods=1:start_threshold=-45dB -c:v copy output.mp4");
+        }
+    }
+    const notChecked = [];
+    if (!input.videoCodec)
+        notChecked.push({ item: "Video codec", input: "videoCodec", howToMeasure: "ffprobe stream codec_name" });
+    const intentionalSilence = input.audioIntent === "intentional-silence";
+    if (!intentionalSilence && input.loudnessLufs === undefined)
+        notChecked.push({ item: "Integrated loudness", input: "loudnessLufs", howToMeasure: "ffmpeg loudnorm print_format=json, input_i; or set audioIntent=intentional-silence" });
+    if (!intentionalSilence && input.truePeakDbtp === undefined)
+        notChecked.push({ item: "True peak", input: "truePeakDbtp", howToMeasure: "ffmpeg loudnorm print_format=json, input_tp; or set audioIntent=intentional-silence" });
+    if (!intentionalSilence && input.leadingSilenceSec === undefined)
+        notChecked.push({ item: "Leading silence", input: "leadingSilenceSec", howToMeasure: "ffmpeg silencedetect, first silence_end when silence starts at 0; or set audioIntent=intentional-silence" });
+    const baseVerdict = verdictOf(checks);
+    return {
+        platform: input.platform,
+        score: scoreChecks(checks),
+        verdict: baseVerdict === "pass" && notChecked.length > 0 ? "review" : baseVerdict,
+        checks,
+        basis: "Score uses recommended thresholds (fail -20, warn -7) for pre-publish triage; it is not a platform guarantee or a prediction of reach.",
+        coverage: {
+            complete: notChecked.length === 0,
+            checked: [...checks.map((c) => c.rule), ...(intentionalSilence ? ["Audio: intentional silence declared, loudness checks skipped by declaration"] : [])],
+            notChecked,
+            note: notChecked.length === 0
+                ? "All media checks ran. Score covers every media item."
+                : "Score covers checked items only. Unchecked items are not a pass; provide the missing measurements for a complete verdict.",
+        },
+        ffmpegFixCommands: cmds,
+    };
+}
+function parseTimestamp(ts) {
+    const m = ts.trim().match(/(?:(\d+):)?(\d+):(\d+)[,.](\d+)/);
+    if (!m)
+        return NaN;
+    return Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4].padEnd(3, "0").slice(0, 3)) / 1000;
+}
+export function parseCaptions(text) {
+    const cues = [];
+    const blocks = text.replace(/\r\n/g, "\n").split(/\n\s*\n/);
+    for (const block of blocks) {
+        const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+        const tsLine = lines.findIndex((l) => l.includes("-->"));
+        if (tsLine === -1)
+            continue;
+        const [start, end] = lines[tsLine].split("-->");
+        const startSec = parseTimestamp(start);
+        const endSec = parseTimestamp(end);
+        if (Number.isNaN(startSec) || Number.isNaN(endSec))
+            continue;
+        const body = lines
+            .slice(tsLine + 1)
+            .map((l) => l.replace(/<[^>]+>/g, "").trim())
+            .filter(Boolean);
+        cues.push({ index: cues.length + 1, startSec, endSec, lines: body });
+    }
+    return cues;
+}
+/**
+ * QC an SRT/VTT caption file: reading speed (CPS), flash cues, overlaps,
+ * line count/length. Korean defaults to a stricter CPS and line length.
+ */
+export function captionQcCheck(captionText, language = "en", maxCharsPerLine) {
+    const cues = parseCaptions(captionText);
+    const maxCpsLimit = language === "ko" ? 17 : 20;
+    const lineLimit = maxCharsPerLine ?? (language === "ko" ? 16 : 32);
+    const issues = [];
+    if (cues.length === 0) {
+        return {
+            cueCount: 0,
+            score: 0,
+            verdict: "fail",
+            maxCps: 0,
+            avgCps: 0,
+            issues: [{ cue: 0, kind: "no-cues", status: "fail", detail: "No SRT/VTT cues could be parsed.", fix: "Check the file is valid SRT or VTT with --> timestamps." }],
+        };
+    }
+    let cpsSum = 0;
+    let maxCps = 0;
+    cues.forEach((cue, i) => {
+        const dur = cue.endSec - cue.startSec;
+        const chars = charLen(cue.lines.join(" "));
+        const cps = dur > 0 ? chars / dur : Infinity;
+        cpsSum += Math.min(cps, 99);
+        maxCps = Math.max(maxCps, Math.min(cps, 99));
+        if (dur <= 0) {
+            issues.push({ cue: cue.index, kind: "invalid-duration", status: "fail", detail: `Cue ends at ${cue.endSec.toFixed(2)}s, at or before its start ${cue.startSec.toFixed(2)}s.`, fix: "Fix the timestamps so the cue ends after it starts." });
+        }
+        else if (dur < 0.5) {
+            issues.push({ cue: cue.index, kind: "flash-cue", status: "fail", detail: `Cue shows for ${dur.toFixed(2)}s; viewers cannot read it.`, fix: "Extend to at least 0.8s or merge with the next cue." });
+        }
+        if (cue.lines.length === 0) {
+            issues.push({ cue: cue.index, kind: "empty-cue", status: "warn", detail: "Cue has timestamps but no text.", fix: "Remove the empty cue or add its text." });
+        }
+        if (dur > 0 && cps > maxCpsLimit) {
+            issues.push({ cue: cue.index, kind: "reading-speed", status: "fail", detail: `${cps.toFixed(1)} chars/sec exceeds ${maxCpsLimit} CPS (${language}).`, fix: "Shorten the line or give the cue more time." });
+        }
+        else if (dur > 0 && cps > maxCpsLimit * 0.85) {
+            issues.push({ cue: cue.index, kind: "reading-speed", status: "warn", detail: `${cps.toFixed(1)} chars/sec is close to the ${maxCpsLimit} CPS limit.`, fix: "Trim a few characters for comfort." });
+        }
+        if (cue.lines.length > 2) {
+            issues.push({ cue: cue.index, kind: "too-many-lines", status: "warn", detail: `${cue.lines.length} lines in one cue.`, fix: "Keep at most 2 lines; split the cue." });
+        }
+        for (const line of cue.lines) {
+            if (charLen(line) > lineLimit) {
+                issues.push({ cue: cue.index, kind: "line-too-long", status: "warn", detail: `Line is ${charLen(line)} chars (limit ${lineLimit}): "${line.slice(0, 40)}..."`, fix: "Break the line or shorten it so it fits the vertical frame." });
+            }
+        }
+        const next = cues[i + 1];
+        if (next && next.startSec < cue.endSec) {
+            issues.push({ cue: cue.index, kind: "overlap", status: "fail", detail: `Cue ends at ${cue.endSec.toFixed(2)}s but next starts at ${next.startSec.toFixed(2)}s.`, fix: "End this cue before the next one starts." });
+        }
+    });
+    const checks = issues.map((i) => ({
+        rule: i.kind,
+        status: i.status,
+        detail: i.detail,
+    }));
+    return {
+        cueCount: cues.length,
+        score: scoreChecks(checks),
+        verdict: verdictOf(checks),
+        maxCps: round2(maxCps),
+        avgCps: round2(cpsSum / cues.length),
+        issues,
+    };
+}
+/**
+ * One-call pre-publish gate: media QC + caption QC + subtitle safe-zone.
+ * Returns a single verdict with blockers first.
+ */
+export function prePublishQc(input) {
+    const media = mediaQcCheck(input);
+    const captions = input.captionText
+        ? captionQcCheck(input.captionText, input.captionLanguage ?? "en")
+        : null;
+    const safeZone = input.subtitleTopPercent !== undefined
+        ? safeZoneCheck(input.platform, input.subtitleTopPercent, input.subtitleHeightPercent ?? 8)
+        : null;
+    const blockers = [];
+    for (const c of media.checks)
+        if (c.status === "fail")
+            blockers.push(`media: ${c.rule} — ${c.detail}`);
+    if (captions)
+        for (const i of captions.issues)
+            if (i.status === "fail")
+                blockers.push(`caption cue ${i.cue}: ${i.detail}`);
+    if (safeZone && safeZone.verdict !== "safe")
+        blockers.push(`safe-zone: subtitles ${safeZone.verdict}. ${safeZone.safeBand}`);
+    const parts = [media.score];
+    if (captions)
+        parts.push(captions.score);
+    if (safeZone)
+        parts.push(safeZone.verdict === "safe" ? 100 : safeZone.verdict === "partially covered" ? 60 : 20);
+    const score = Math.round(parts.reduce((a, b) => a + b, 0) / parts.length);
+    const notChecked = [...media.coverage.notChecked];
+    const noCaptionsIntended = input.captionIntent === "none-intentional";
+    if (!captions && !noCaptionsIntended)
+        notChecked.push({ item: "Caption file QC", input: "captionText", howToMeasure: "Provide the SRT/VTT caption text; or set captionIntent=none-intentional" });
+    if (!safeZone && !noCaptionsIntended)
+        notChecked.push({ item: "Subtitle safe zone", input: "subtitleTopPercent", howToMeasure: "Measure subtitle top position as percent of frame height; or set captionIntent=none-intentional" });
+    const checked = [
+        ...media.coverage.checked.map((r) => `media: ${r}`),
+        ...(captions ? ["captions: reading speed, flash cues, overlaps, line length"] : []),
+        ...(safeZone ? ["safe-zone: subtitle position vs platform UI"] : []),
+        ...(noCaptionsIntended ? ["Captions: none intended declared, caption and safe-zone checks skipped by declaration"] : []),
+    ];
+    const subVerdicts = [media.verdict, captions?.verdict, safeZone?.verdict];
+    const verdict = blockers.length > 0 || subVerdicts.includes("fail")
+        ? "fail"
+        : notChecked.length > 0 || subVerdicts.includes("review") || safeZone?.verdict === "partially covered"
+            ? "review"
+            : score >= 90 ? "pass" : "review";
+    return {
+        score,
+        verdict,
+        blockers,
+        basis: "Score averages checked parts using recommended thresholds; verdict inherits the worst sub-verdict. Recommended guidance, not a platform guarantee.",
+        coverage: {
+            complete: notChecked.length === 0,
+            checked,
+            notChecked,
+            note: notChecked.length === 0
+                ? "All pre-publish checks ran."
+                : "Score covers checked items only. Unchecked items are not a pass; verdict stays review until they are measured.",
+        },
+        media,
+        captions,
+        safeZone,
+    };
 }

@@ -152,13 +152,14 @@ function buildServer(): McpServer {
     loudnessLufs: z.number().optional().describe("Integrated loudness, target -14 LUFS"),
     truePeakDbtp: z.number().optional().describe("True peak, should be <= -1 dBTP"),
     leadingSilenceSec: z.number().min(0).optional().describe("Silence before first audio"),
+    audioIntent: z.enum(["present", "intentional-silence"]).optional().describe("Set intentional-silence for a deliberately silent video so loudness checks are skipped by declaration"),
   };
 
   server.registerTool(
     "media_qc_check",
     {
       description:
-        "Creator Toolkit: Purpose: QC a rendered Reel/Short/TikTok file from measured values (ffprobe + loudnorm): 9:16 aspect, resolution, fps, duration limit, codec, loudness vs -14 LUFS, true peak, leading dead air. Use after rendering, before posting. Returns score, pass/review/fail verdict, per-check fixes and ready-to-run FFmpeg repair commands. Read-only, deterministic, no network. For media+captions+safe-zone together use pre_publish_qc instead.",
+        "Creator Toolkit: Purpose: QC a rendered Reel/Short/TikTok file from measured values (ffprobe + loudnorm): 9:16 aspect, resolution, fps, duration limit, codec, loudness vs -14 LUFS, true peak, leading dead air. Use after rendering, before posting. Returns score, pass/review/fail verdict, coverage (checked vs notChecked items; incomplete coverage is review, never pass), per-check fixes and ready-to-run FFmpeg repair commands. Read-only, deterministic, no network. For media+captions+safe-zone together use pre_publish_qc instead.",
       annotations: ann("Media QC Check"),
       inputSchema: mediaShape,
     },
@@ -185,11 +186,12 @@ function buildServer(): McpServer {
     "pre_publish_qc",
     {
       description:
-        "Creator Toolkit: Purpose: one-call pre-publish gate for AI-agent pipelines combining media QC, caption QC, and subtitle safe-zone into a single verdict. Use immediately before posting; blockers are listed first, ship only on pass. Same input, same verdict, every run. Read-only, deterministic, no network. For single-aspect checks use media_qc_check or caption_qc_check instead.",
+        "Creator Toolkit: Purpose: one-call pre-publish gate for AI-agent pipelines combining media QC, caption QC, and subtitle safe-zone into a single verdict. Use immediately before posting; blockers are listed first, coverage lists checked vs notChecked items and incomplete coverage stays review, ship only on pass. Same input, same verdict, every run. Read-only, deterministic, no network. For single-aspect checks use media_qc_check or caption_qc_check instead.",
       annotations: ann("Pre-Publish QC Gate"),
       inputSchema: {
         ...mediaShape,
         captionText: z.string().optional().describe("Optional SRT/VTT contents"),
+        captionIntent: z.enum(["present", "none-intentional"]).optional().describe("Set none-intentional for a video deliberately without captions so caption and safe-zone checks are skipped by declaration"),
         captionLanguage: z.enum(["ko", "en"]).default("en").describe("Caption language; ko uses stricter reading-speed limits"),
         subtitleTopPercent: z.number().min(0).max(100).optional().describe("Subtitle top edge, % from frame top"),
         subtitleHeightPercent: z.number().min(0).max(100).default(8).describe("Subtitle block height, % of frame height"),
