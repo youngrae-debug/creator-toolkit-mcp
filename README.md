@@ -21,11 +21,11 @@ Built for operators running creator accounts with AI agents (Claude, Cursor, Cha
 | `hook_score` | Rule-based hook checklist score with concrete fixes |
 | `media_qc_check` | QC a rendered file from ffprobe/loudnorm values: aspect, resolution, fps, duration, codec, -14 LUFS loudness, true peak, leading dead air + FFmpeg repair commands |
 | `caption_qc_check` | QC an SRT/VTT file: reading speed (CPS, Korean-aware), flash cues, overlaps, line length |
-| `pre_publish_qc` | One-call gate combining media QC + caption QC + subtitle safe-zone; blockers first, ship only on pass |
+| `pre_publish_qc` | One-call gate combining media QC + caption QC + subtitle safe-zone; blockers first; pass covers measured inputs and completed coverage only |
 
 ## Example
 
-**Example — one call before you post.** A 28s Reel exported at 1080×1920 looked fine, but `pre_publish_qc` returned `verdict: "fail"` (score 60): loudness measured -19.2 LUFS against the -14 target, and subtitles at 82% of frame height would be hidden under the Instagram UI. It returned the exact FFmpeg loudnorm command to fix the audio. After the fixes, the same call returned `verdict: "pass"` (score 100). Ship only on pass.
+**Example — one call before you post.** A 28s Reel exported at 1080×1920 looked fine, but `pre_publish_qc` returned `verdict: "fail"` (score 60): loudness measured -19.2 LUFS against the -14 target, and subtitles at 82% of frame height would be hidden under the Instagram UI. It returned the exact FFmpeg loudnorm command to fix the audio. After the fixes, the same call returned `verdict: "pass"` (score 100) for the measured inputs. Pass covers checked items only; unchecked or contradictory inputs stay review, and the app preview remains the final check.
 
 `safe_zone_check` with an element at 85% height on Instagram Reel returns a "hidden by UI / crop" verdict with the exact safe bounds — the kind of platform rule an LLM routinely gets wrong.
 

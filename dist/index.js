@@ -6,8 +6,8 @@ import express from "express";
 import { z } from "zod";
 import { aspectCrop, captionFormat, captionQcCheck, carouselSplit, hookScore, mediaQcCheck, prePublishQc, reelTimingPlan, safeZoneCheck, subtitleBreak, } from "./tools.js";
 function buildServer() {
-    const server = new McpServer({ name: "creator-toolkit", version: "1.2.3" }, {
-        instructions: "Pre-publish QA gate for short-form video. Before posting a Reel/Short/TikTok, call pre_publish_qc with ffprobe/loudnorm measurements and caption text if available. Ship only on verdict=pass; fix blockers first, then re-check. Use media_qc_check or caption_qc_check for single-aspect checks, safe_zone_check for on-screen text placement, hook_score for the opening line. All tools are read-only and deterministic: same input, same verdict.",
+    const server = new McpServer({ name: "creator-toolkit", version: "1.2.4" }, {
+        instructions: "Pre-publish QA gate for short-form video. Before posting a Reel/Short/TikTok, call pre_publish_qc with ffprobe/loudnorm measurements and caption text if available. Treat verdict=pass as covering only the measured inputs and completed coverage; fix blockers first, resolve review items, then re-check and verify in the app preview. Use media_qc_check or caption_qc_check for single-aspect checks, safe_zone_check for on-screen text placement, hook_score for the opening line. All tools are read-only and deterministic: same input, same verdict.",
     });
     const ann = (title) => ({
         title,
@@ -107,7 +107,7 @@ function buildServer() {
         },
     }, async ({ captionText, language, maxCharsPerLine }) => text(captionQcCheck(captionText, language, maxCharsPerLine)));
     server.registerTool("pre_publish_qc", {
-        description: "Creator Toolkit: Purpose: one-call pre-publish gate for AI-agent pipelines combining media QC, caption QC, and subtitle safe-zone into a single verdict. Use immediately before posting; blockers are listed first, coverage lists checked vs notChecked items and incomplete coverage stays review, ship only on pass. Same input, same verdict, every run. Read-only, deterministic, no network. For single-aspect checks use media_qc_check or caption_qc_check instead.",
+        description: "Creator Toolkit: Purpose: one-call pre-publish gate for AI-agent pipelines combining media QC, caption QC, and subtitle safe-zone into a single verdict. Use immediately before posting; blockers are listed first, coverage lists checked vs notChecked items and incomplete or contradictory coverage stays review; pass covers measured inputs only. Same input, same verdict, every run. Read-only, deterministic, no network. For single-aspect checks use media_qc_check or caption_qc_check instead.",
         annotations: ann("Pre-Publish QC Gate"),
         inputSchema: {
             ...mediaShape,
@@ -115,7 +115,7 @@ function buildServer() {
             captionIntent: z.enum(["present", "none-intentional"]).optional().describe("Set none-intentional for a video deliberately without captions so caption and safe-zone checks are skipped by declaration"),
             captionLanguage: z.enum(["ko", "en"]).default("en").describe("Caption language; ko uses stricter reading-speed limits"),
             subtitleTopPercent: z.number().min(0).max(100).optional().describe("Subtitle top edge, % from frame top"),
-            subtitleHeightPercent: z.number().min(0).max(100).default(8).describe("Subtitle block height, % of frame height"),
+            subtitleHeightPercent: z.number().min(0).max(100).optional().describe("Subtitle block height, % of frame height"),
         },
     }, async (input) => text(prePublishQc(input)));
     server.registerPrompt("pre-publish-check", {
@@ -130,7 +130,7 @@ function buildServer() {
                 role: "user",
                 content: {
                     type: "text",
-                    text: `Before posting this ${platform} video, measure it with ffprobe and loudnorm, then call pre_publish_qc with the measurements and caption text. Fix every blocker, re-check until verdict is pass, and only then post.`,
+                    text: `Before posting this ${platform} video, measure it with ffprobe and loudnorm, then call pre_publish_qc with the measurements and caption text. Fix every blocker, resolve review and coverage items, re-check, and verify in the app preview before posting.`,
                 },
             },
         ],
