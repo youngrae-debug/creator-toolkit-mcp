@@ -1,6 +1,6 @@
 # Creator Toolkit MCP
 
-[![Creator Toolkit MCP server](https://glama.ai/mcp/connectors/io.github.youngrae-debug/creator-toolkit/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.youngrae-debug/creator-toolkit) [![mcptry](https://mcptry.com/badge/io.github.youngrae-debug/creator-toolkit)](https://mcptry.com/servers/io.github.youngrae-debug/creator-toolkit)
+[![Creator Toolkit MCP server](https://glama.ai/mcp/connectors/io.github.youngrae-debug/creator-toolkit/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.youngrae-debug/creator-toolkit) [![mcptry](https://mcptry.com/badge/io.github.youngrae-debug/creator-toolkit)](https://mcptry.com/servers/io.github.youngrae-debug/creator-toolkit) [![M8ven Score](https://m8ven.ai/badge/mcp/youngrae-debug/creator-toolkit-mcp)](https://m8ven.ai/mcp/youngrae-debug/creator-toolkit-mcp?s=readme)
 
 **The pre-publish QA gate for AI-agent short-form pipelines.** Ten deterministic tools that check a Reel, Short, or TikTok before it ships — scene timing, subtitle fit, platform safe zones, caption limits, crop math, hook quality, measured media QC, caption-file QC, and a one-call pre-publish gate. Same input, same verdict, every run. No guessing, no hallucinated platform rules.
 
